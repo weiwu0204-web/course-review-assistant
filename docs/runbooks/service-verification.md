@@ -5,6 +5,19 @@ verified: 274dde4
 
 # 服务版验收记录
 
+## 003 Redis 热点缓存与滑动窗口限流
+
+2026-11-30，分支 `feat/003-redis-cache-ratelimit`（实现提交 `8e74014`）。
+
+| 验证 | 环境 | 观察 |
+| --- | --- | --- |
+| 全量回归与门禁 | Python 3.13、`ruff 0.17.6`、Node | `ruff check .`、`check_docs`、前端断言均通过；Python 全量 **322 通过、9 跳过**（启用真实 Redis 时）。 |
+| 热点缓存与归属隔离 | 双 `TestClient` 实例共享 `MemoryCacheBackend`（可拨快时钟） | 首次提问读取对象存储 1 次，实例 2 在 TTL 内提问读取 0 次；未登录仍返回 `401`，跨账号仍返回 `404`；发布新版课件建库后新旧缓存互不串读，TTL 到期自动回源。 |
+| 真实 Redis Lua 限流与 TTL | 本机隔离容器 `redis:7-alpine`（`PPT_TEST_REDIS_URL`） | `SET ex=1` 到期自动淘汰；Lua `ZSET` 滑动窗口在配额耗尽时原子拒绝并返回精确 `Retry-After` 秒数，窗口滑过后恢复放行。 |
+| 故障分级降级与兼容 | `BrokenCacheBackend` 故障注入 + `docker compose config -q` | 缓存异常时问答自动回源对象存储返回 `200`；限流异常时 `demo` 模式放行（Fail-open）、`model` 模式返回 `503`（Fail-closed）；无数据库表变更，可直接切回 `preview-0.1.1` 镜像。 |
+
+多容器 Compose 联合压测与单用户跨日累计 Token 账单限额不属本次范围（归入后续规格）。
+
 ## 002 浏览器工作台
 
 2026-11-26，服务版标签 `service/preview-0.1.1`。使用独立 Docker Compose 项目、两个合成账号和无模型调用的演示模式。
