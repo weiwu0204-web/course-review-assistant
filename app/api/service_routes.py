@@ -17,6 +17,7 @@ from app.api import study_routes
 from app.api.study_routes import MaterialsInput
 from app.api.types import Id
 from app.courses.service import ReviewService, ServiceError
+from app.infrastructure.cache_store import GuardUnavailableError, RateLimitExceeded, ServiceGuard
 from app.infrastructure.object_store import ObjectStoreError
 from app.study.service import StudyService
 
@@ -44,6 +45,7 @@ class BatchInput(MaterialsInput):
 
 
 def create_service_app(service: ReviewService, *, study: StudyService | None = None,
+                       guard: ServiceGuard | None = None,
                        dispose_on_shutdown: bool = False, repair_allowed: bool = True) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_):
@@ -52,6 +54,8 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
         finally:
             if dispose_on_shutdown:
                 service.db.close()
+                if guard is not None:
+                    guard.close()
 
     app = FastAPI(title="PPT 复习助手 · 服务版", lifespan=lifespan)
     api = APIRouter(prefix="/api/v1")
@@ -77,6 +81,17 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
     def service_error(_, exc: ServiceError):
         headers = {"WWW-Authenticate": "Bearer"} if exc.status == 401 else None
         return JSONResponse({"detail": str(exc)}, status_code=exc.status, headers=headers)
+
+    @app.exception_handler(RateLimitExceeded)
+    def rate_limited(_, exc: RateLimitExceeded):
+        return JSONResponse({"detail": "请求过于频繁，请稍后再试"}, status_code=429,
+                            headers={"Retry-After": str(exc.retry_after)})
+
+    @app.exception_handler(GuardUnavailableError)
+    def guard_unavailable(request, _):
+        route = getattr(request.scope.get("route"), "path", "<unknown>")
+        logger.warning("Rate limit backend unavailable: %s %s", request.method, route)
+        return JSONResponse({"detail": "限流服务暂不可用，已暂停模型调用"}, status_code=503)
 
     @app.exception_handler(SQLAlchemyError)
     @app.exception_handler(ObjectStoreError)
@@ -112,6 +127,8 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
 
     @api.post("/sessions", status_code=201)
     def login(body: Login, response: Response):
+        if guard is not None:
+            guard.check_rate("login", body.username.lower())
         response.headers["Cache-Control"] = "no-store"
         return {"token": service.login(body.username, body.password),
                 "expires_in": service.session_ttl, "token_type": "bearer"}
@@ -168,6 +185,8 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
         key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
         owner: str = Depends(current_owner),
     ):
+        if guard is not None:
+            guard.check_rate("batch", owner)
         if body.enable_repair and not repair_allowed:
             raise ServiceError(422, "当前服务未启用自动补漏")
         return service.submit(
@@ -184,6 +203,8 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
 
     @api.post("/batches/{batch_id}/retry", status_code=202)
     def retry_batch(batch_id: Id, owner: str = Depends(current_owner)):
+        if guard is not None:
+            guard.check_rate("batch", owner)
         return service.retry(owner, batch_id)
 
     @api.post("/batches/{batch_id}/cancel")
@@ -196,7 +217,10 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
                         headers={"Content-Disposition": 'attachment; filename="review.md"',
                                  "Cache-Control": "private, no-store"})
 
-    study_routes.register(api, study or StudyService(service), current_owner)
+    study_svc = study or StudyService(service, guard=guard)
+    if guard is not None and study_svc.guard is None:
+        study_svc.guard = guard
+    study_routes.register(api, study_svc, current_owner, guard=guard)
     app.include_router(api)
     app.mount("/assets", StaticFiles(directory=SERVICE_STATIC), name="service-assets")
     return app

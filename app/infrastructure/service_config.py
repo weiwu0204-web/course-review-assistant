@@ -24,6 +24,13 @@ class ServiceSettings(BaseSettings):
     upload_limit: int = Field(default=50 * 1024**2, gt=0, le=100 * 1024**2)
     session_ttl: int = Field(default=8 * 3600, gt=0)
     lease_seconds: int = Field(default=60, ge=3)
+    cache_backend: Literal["memory", "redis"] = "memory"
+    redis_url: SecretStr | None = None
+    kb_cache_ttl: int = Field(default=1800, gt=0, le=86400)
+    rate_limit_window: int = Field(default=60, gt=0, le=3600)
+    rate_limit_login: int = Field(default=10, gt=0)
+    rate_limit_ask: int = Field(default=20, gt=0)
+    rate_limit_batch: int = Field(default=10, gt=0)
     generator: Literal["demo", "model"] = "demo"
     model_api_key: SecretStr | None = None
     model_base_url: str = "https://api.deepseek.com"

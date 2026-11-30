@@ -47,6 +47,16 @@ services:
     volumes:
       - object-data:/data
 
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
   migrate:
     <<: *app
     command: ["python", "-m", "scripts.service_admin", "migrate"]
@@ -58,6 +68,8 @@ services:
     <<: *app
     environment:
       <<: [*settings, *model]
+      PPT_SERVICE_CACHE_BACKEND: ${PPT_SERVICE_CACHE_BACKEND:-redis}
+      PPT_SERVICE_REDIS_URL: ${PPT_SERVICE_REDIS_URL:-redis://redis:6379/0}
       PPT_SERVICE_MODEL_PRICE_INPUT: ${PPT_SERVICE_MODEL_PRICE_INPUT:-}
       PPT_SERVICE_MODEL_PRICE_OUTPUT: ${PPT_SERVICE_MODEL_PRICE_OUTPUT:-}
     ports:
@@ -66,6 +78,8 @@ services:
       migrate:
         condition: service_completed_successfully
       object:
+        condition: service_started
+      redis:
         condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/ready', timeout=2).close()"]

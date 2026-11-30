@@ -2,3 +2,4 @@
 SQLAlchemy==2.0.58
 PyMySQL[rsa]==1.2.4
 boto3==1.44.12
+redis==8.2.0
