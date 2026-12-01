@@ -1,6 +1,9 @@
 """存储孤儿宽限期对账清理与队列只读健康巡检。"""
 
-from sqlalchemy import and_, func, select
+from contextlib import contextmanager
+import time
+
+from sqlalchemy import and_, func, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.infrastructure.database import Database
@@ -10,20 +13,67 @@ from migrations.v0002 import knowledge_bases
 
 MANAGED_PREFIXES: tuple[str, ...] = ("materials/", "results/", "knowledge/")
 JOB_STATUSES: tuple[str, ...] = ("queued", "running", "done", "failed", "cancelled")
+KNOWN_JOB_ERRORS: frozenset[str] = frozenset({"lease_exhausted", "generation_failed", "missing_api_key"})
+MIN_DELETE_GRACE_SECONDS = 60
+MAX_LIMIT = 10_000
+MAX_SECONDS = 365 * 86_400
+REQUIRED_TABLES: frozenset[str] = frozenset({
+    revisions.name, jobs.name, batches.name, knowledge_bases.name,
+})
 
 
 class MaintenanceError(RuntimeError):
     pass
 
 
-def _ensure_ready(db: Database) -> None:
-    # 先校验数据库结构就绪，防止误连未初始化空库把正常对象桶误判为孤儿删空。
+def ensure_db_ready(db: Database) -> None:
+    # 先校验迁移版本与核心业务表齐全，防止误连未初始化或残缺库误删正常对象。
     try:
-        is_ready = db.ready()
+        if not db.ready():
+            raise MaintenanceError("数据库迁移版本不完整，已拒绝执行运维巡检")
+        with db.engine.connect() as conn:
+            existing = set(inspect(conn).get_table_names())
+        if not REQUIRED_TABLES <= existing:
+            raise MaintenanceError("数据库缺少必需业务表，已拒绝执行运维巡检")
     except SQLAlchemyError as exc:
         raise MaintenanceError("数据库尚未初始化或不可用，已拒绝执行运维巡检") from exc
-    if not is_ready:
-        raise MaintenanceError("数据库迁移版本不完整，已拒绝执行运维巡检")
+
+
+@contextmanager
+def _readonly_snapshot(db: Database):
+    # 使用无写锁的一致性只读快照，保证同一轮巡检的计数与明细来自同一时间切面，且不阻塞 Worker 领任务。
+    with db.engine.connect() as conn:
+        if db.sqlite:
+            conn.exec_driver_sql("BEGIN DEFERRED")
+            try:
+                yield conn
+            finally:
+                conn.rollback()
+        else:
+            conn.exec_driver_sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            conn.exec_driver_sql("START TRANSACTION READ ONLY")
+            try:
+                yield conn
+            finally:
+                conn.rollback()
+
+
+def _query_referenced_subset(db: Database, candidate_keys: list[str]) -> set[str]:
+    if not candidate_keys:
+        return set()
+    with db.engine.connect() as conn:
+        found: set[str] = set(
+            conn.scalars(select(revisions.c.object_key).where(revisions.c.object_key.in_(candidate_keys))).all()
+        )
+        found.update(
+            conn.scalars(select(jobs.c.result_key).where(jobs.c.result_key.in_(candidate_keys))).all()
+        )
+        found.update(
+            conn.scalars(
+                select(knowledge_bases.c.object_key).where(knowledge_bases.c.object_key.in_(candidate_keys))
+            ).all()
+        )
+    return found
 
 
 def reconcile_objects(
@@ -33,21 +83,24 @@ def reconcile_objects(
     grace_seconds: int = 3600,
     limit: int = 200,
     delete: bool = False,
+    allow_unreferenced_store: bool = False,
     now: int | None = None,
 ) -> dict:
-    if grace_seconds < 0 or limit < 1:
-        raise ValueError("grace_seconds must be >= 0 and limit >= 1")
-    _ensure_ready(db)
+    if not (0 <= grace_seconds <= MAX_SECONDS) or not (1 <= limit <= MAX_LIMIT):
+        raise ValueError("grace_seconds or limit out of allowed bounds")
+    if delete and grace_seconds < MIN_DELETE_GRACE_SECONDS:
+        raise MaintenanceError(f"启用物理删除时宽限期不得小于 {MIN_DELETE_GRACE_SECONDS} 秒")
+    ensure_db_ready(db)
 
-    # 先列举对象存储快照，再读取数据库引用集：凡在列举完成前已提交入库的引用必定可见，
-    # 而列举时刚落盘尚未提交事务的在途写入对象则由 grace_seconds 宽限期兜底保护。
+    # 先列举对象存储快照，再读取数据库引用集：凡在列举完成前已提交入库的引用必定可见；
+    # 列举时刚落盘尚未提交事务的在途对象，由保守时钟下界 + grace_seconds + 删除前二次复核三重保护。
     scanned: list[StoredObject] = []
     for prefix in MANAGED_PREFIXES:
         scanned.extend(objects.list_objects(prefix))
-    scanned.sort(key=lambda item: item.key)
 
-    with db.engine.connect() as conn:
-        current_now = db.now(conn) if now is None else int(now)
+    with _readonly_snapshot(db) as conn:
+        db_now = db.now(conn)
+        current_now = min(db_now, int(time.time())) if now is None else int(now)
         referenced: set[str] = set(conn.scalars(select(revisions.c.object_key)).all())
         referenced.update(conn.scalars(select(jobs.c.result_key).where(jobs.c.result_key.is_not(None))).all())
         referenced.update(conn.scalars(select(knowledge_bases.c.object_key)).all())
@@ -63,13 +116,23 @@ def reconcile_objects(
         else:
             orphans.append(item)
 
+    if delete and orphans and referenced_count == 0 and not allow_unreferenced_store:
+        raise MaintenanceError(
+            "当前数据库与对象存储无任何匹配引用，疑似连错空库或异库，已拦截删除（如确需清理请传 --allow-unreferenced-store）"
+        )
+
+    orphans.sort(key=lambda item: item.key)
     selected = orphans[:limit]
-    deleted_count = 0
+    deleted_keys: list[str] = []
     deleted_bytes = 0
-    if delete:
+    if delete and selected:
+        late_referenced = _query_referenced_subset(db, [item.key for item in selected])
         for item in selected:
+            if item.key in late_referenced:
+                referenced_count += 1
+                continue
             objects.remove(item.key)
-            deleted_count += 1
+            deleted_keys.append(item.key)
             deleted_bytes += item.size
 
     return {
@@ -83,8 +146,8 @@ def reconcile_objects(
         "orphan_candidates": len(orphans),
         "orphan_bytes": sum(item.size for item in orphans),
         "truncated": len(orphans) > limit,
-        "keys": [item.key for item in selected],
-        "deleted": deleted_count,
+        "keys": deleted_keys if delete else [item.key for item in selected],
+        "deleted": len(deleted_keys),
         "deleted_bytes": deleted_bytes,
     }
 
@@ -96,22 +159,23 @@ def inspect_jobs(
     limit: int = 50,
     now: int | None = None,
 ) -> dict:
-    if queued_stale_seconds < 1 or limit < 1:
-        raise ValueError("queued_stale_seconds and limit must be >= 1")
-    _ensure_ready(db)
+    if not (1 <= queued_stale_seconds <= MAX_SECONDS) or not (1 <= limit <= MAX_LIMIT):
+        raise ValueError("queued_stale_seconds or limit out of allowed bounds")
+    ensure_db_ready(db)
 
-    # 纯只读连接，不加 FOR UPDATE 锁，避免与在线 Worker 争抢任务行锁；不查询课件名或课程标题防敏感信息外泄。
-    with db.engine.connect() as conn:
+    with _readonly_snapshot(db) as conn:
         current_now = db.now(conn) if now is None else int(now)
         counts = {status: 0 for status in JOB_STATUSES}
         for status, count in conn.execute(select(jobs.c.status, func.count()).group_by(jobs.c.status)).all():
-            counts[status] = int(count)
+            if status in counts:
+                counts[status] = int(count)
 
         failed_errors: dict[str, int] = {}
         for err, count in conn.execute(
             select(jobs.c.error, func.count()).where(jobs.c.status == "failed").group_by(jobs.c.error)
         ).all():
-            failed_errors[err or "unknown"] = int(count)
+            bucket = err if err in KNOWN_JOB_ERRORS else "unknown"
+            failed_errors[bucket] = failed_errors.get(bucket, 0) + int(count)
 
         expired_cond = and_(
             jobs.c.status == "running",

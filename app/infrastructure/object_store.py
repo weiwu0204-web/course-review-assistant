@@ -3,15 +3,19 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import re
 from shutil import copyfileobj
+import stat as stat_mod
 from typing import BinaryIO, ContextManager, Protocol
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+SEG_RE = re.compile(r"[a-z0-9]+")
 KEY_RE = re.compile(r"[a-z0-9]+(?:/[a-z0-9]+)*")
 PREFIX_RE = re.compile(r"[a-z0-9]+(?:/[a-z0-9]+)*/?")
+_IS_JUNCTION = getattr(os.path, "isjunction", lambda _: False)
 
 
 class ObjectStoreError(RuntimeError):
@@ -33,17 +37,31 @@ class Objects(Protocol):
     def ready(self) -> bool: ...
 
 
+def _is_link(path: Path | str) -> bool:
+    raw = os.fspath(path)
+    return os.path.islink(raw) or bool(_IS_JUNCTION(raw))
+
+
 class LocalObjects:
     """Private development adapter. Use an S3-compatible bucket for separate hosts."""
 
     def __init__(self, root: Path):
-        self.root = root.resolve()
+        self.root = Path(os.path.abspath(root))
+        if _is_link(self.root):
+            raise ObjectStoreError("object root must not be a link")
         self.root.mkdir(parents=True, exist_ok=True)
 
     def _path(self, key: str) -> Path:
         if not KEY_RE.fullmatch(key):
             raise ValueError("Invalid internal object key")
-        return self.root / key
+        if _is_link(self.root):
+            raise ObjectStoreError("symlink or junction not allowed")
+        cur = self.root
+        for part in key.split("/"):
+            cur = cur / part
+            if _is_link(cur):
+                raise ObjectStoreError("symlink or junction not allowed")
+        return cur
 
     def put(self, key: str, source: BinaryIO, size: int) -> None:
         path = self._path(key)
@@ -78,24 +96,67 @@ class LocalObjects:
     def list_objects(self, prefix: str = "") -> list[StoredObject]:
         if prefix and not PREFIX_RE.fullmatch(prefix):
             raise ValueError("Invalid internal object prefix")
-        target = self.root / prefix.rstrip("/") if prefix else self.root
+        if _is_link(self.root):
+            raise ObjectStoreError("symlink or junction not allowed")
+
+        if not prefix:
+            dir_parts: list[str] = []
+        elif prefix.endswith("/"):
+            dir_parts = prefix[:-1].split("/")
+        elif "/" in prefix:
+            dir_parts = prefix.rsplit("/", 1)[0].split("/")
+        else:
+            dir_parts = []
+
         try:
-            if not target.exists():
-                return []
-            candidates = [target] if target.is_file() else [p for p in target.rglob("*") if p.is_file()]
+            start_dir = self.root
+            for part in dir_parts:
+                start_dir = start_dir / part
+                if _is_link(start_dir):
+                    raise ObjectStoreError("symlink or junction not allowed")
+                if not start_dir.exists():
+                    return []
+                if not start_dir.is_dir():
+                    return []
+
             items: list[StoredObject] = []
-            for path in candidates:
-                key = path.relative_to(self.root).as_posix()
-                if key.startswith(prefix) and KEY_RE.fullmatch(key):
-                    stat = path.stat()
-                    items.append(StoredObject(key=key, size=stat.st_size, modified_at=int(stat.st_mtime)))
+            stack: list[tuple[str, str]] = [(os.fspath(start_dir), "/".join(dir_parts))]
+            while stack:
+                cur_dir, rel_dir = stack.pop()
+                try:
+                    scanner = os.scandir(cur_dir)
+                except FileNotFoundError:
+                    continue
+                with scanner as entries:
+                    for entry in entries:
+                        if entry.is_symlink() or _is_link(entry.path):
+                            raise ObjectStoreError("symlink or junction not allowed")
+                        if not SEG_RE.fullmatch(entry.name):
+                            continue
+                        child_rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+                        if prefix and not (
+                            child_rel.startswith(prefix) or prefix.startswith(child_rel + "/")
+                        ):
+                            continue
+                        try:
+                            st = entry.stat(follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        if stat_mod.S_ISDIR(st.st_mode):
+                            stack.append((entry.path, child_rel))
+                        elif stat_mod.S_ISREG(st.st_mode) and child_rel.startswith(prefix):
+                            items.append(
+                                StoredObject(key=child_rel, size=st.st_size, modified_at=int(st.st_mtime))
+                            )
             items.sort(key=lambda item: item.key)
             return items
+        except ObjectStoreError:
+            raise
         except OSError as exc:
             raise ObjectStoreError("could not list objects") from exc
 
     def ready(self) -> bool:
-        return self.root.is_dir()
+        return not _is_link(self.root) and self.root.is_dir()
 
 
 class S3Objects:
@@ -132,28 +193,38 @@ class S3Objects:
             raise ValueError("Invalid internal object prefix")
         items: list[StoredObject] = []
         token: str | None = None
+        seen_tokens: set[str] = set()
         try:
             while True:
                 kwargs = {"Bucket": self.bucket, "Prefix": prefix}
                 if token is not None:
                     kwargs["ContinuationToken"] = token
                 resp = self.client.list_objects_v2(**kwargs)
+                if not isinstance(resp, dict):
+                    raise ObjectStoreError("invalid S3 list response")
                 for raw in resp.get("Contents") or ():
                     key = raw["Key"]
-                    if not (key.startswith(prefix) and KEY_RE.fullmatch(key)):
+                    if not isinstance(key, str) or not (key.startswith(prefix) and KEY_RE.fullmatch(key)):
                         continue
+                    size = int(raw["Size"])
+                    if size < 0:
+                        raise ObjectStoreError("invalid S3 object size")
                     ts = raw["LastModified"]
                     if isinstance(ts, datetime):
                         epoch = int((ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)).timestamp())
                     else:
                         epoch = int(ts)
-                    items.append(StoredObject(key=key, size=int(raw["Size"]), modified_at=epoch))
+                    items.append(StoredObject(key=key, size=size, modified_at=epoch))
                 if not resp.get("IsTruncated"):
                     break
-                token = resp.get("NextContinuationToken")
-                if not token:
-                    break
-        except (BotoCoreError, ClientError) as exc:
+                next_token = resp.get("NextContinuationToken")
+                if not isinstance(next_token, str) or not next_token or next_token in seen_tokens:
+                    raise ObjectStoreError("invalid S3 pagination token")
+                seen_tokens.add(next_token)
+                token = next_token
+        except ObjectStoreError:
+            raise
+        except (BotoCoreError, ClientError, KeyError, TypeError, ValueError, OverflowError) as exc:
             raise ObjectStoreError("could not list objects") from exc
         items.sort(key=lambda item: item.key)
         return items
