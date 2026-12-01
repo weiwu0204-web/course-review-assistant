@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import Settings
 from app.courses.service import ReviewService, ServiceError, missing, one
+from app.infrastructure.cache_store import ServiceGuard
 from app.infrastructure.object_store import ObjectStoreError
 from app.services.extractor import ExtractionError, extract_any
 from app.services.kb import _deserialize, _serialize, from_extracted
@@ -27,11 +28,13 @@ MAX_KB_JSON = 16 * 1024**2
 
 
 class StudyService:
-    def __init__(self, review: ReviewService, settings: Settings | None = None):
+    def __init__(self, review: ReviewService, settings: Settings | None = None, *,
+                 guard: ServiceGuard | None = None):
         self.review = review
         self.db = review.db
         self.objects = review.objects
         self.settings = settings
+        self.guard = guard
 
     @staticmethod
     def _public(row):
@@ -115,14 +118,24 @@ class StudyService:
 
     def load(self, owner: str, kb_id: str):
         row = self._base(owner, kb_id)
+        if self.guard is not None:
+            cached = self.guard.get_kb_bytes(row["object_key"])
+            if cached is not None:
+                try:
+                    return _deserialize(json.loads(cached))
+                except (ValueError, KeyError, TypeError):
+                    logger.warning("Ignoring corrupt cached KB payload for %s", kb_id)
         try:
             with self.objects.open(row["object_key"]) as source:
                 raw = source.read(MAX_KB_JSON + 1)
                 if len(raw) > MAX_KB_JSON:
                     raise ValueError("index too large")
-                return _deserialize(json.loads(raw))
+                kb = _deserialize(json.loads(raw))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise ObjectStoreError("could not load study index") from exc
+        if self.guard is not None:
+            self.guard.set_kb_bytes(row["object_key"], raw)
+        return kb
 
     def ask(self, kb, question: str, topk: int, scope: str | None):
         def remember(kb_id: str, record: dict):

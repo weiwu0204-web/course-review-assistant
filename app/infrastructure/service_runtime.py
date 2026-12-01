@@ -1,5 +1,11 @@
 """Build process-local database pools and private storage clients."""
 
+from app.infrastructure.cache_store import (
+    MemoryCacheBackend,
+    RatePolicy,
+    RedisCacheBackend,
+    ServiceGuard,
+)
 from app.infrastructure.database import Database
 from app.infrastructure.object_store import LocalObjects, S3Objects
 from app.infrastructure.service_config import ServiceSettings
@@ -7,6 +13,35 @@ from app.infrastructure.service_config import ServiceSettings
 
 def make_database(settings: ServiceSettings) -> Database:
     return Database(settings.database_url.get_secret_value())
+
+
+def make_guard(settings: ServiceSettings) -> ServiceGuard:
+    policy = RatePolicy(
+        window_seconds=settings.rate_limit_window,
+        login=settings.rate_limit_login,
+        ask=settings.rate_limit_ask,
+        batch=settings.rate_limit_batch,
+    )
+    if settings.cache_backend == "redis":
+        if not settings.redis_url:
+            raise ValueError("Redis cache backend requires PPT_SERVICE_REDIS_URL")
+        import redis
+
+        client = redis.Redis.from_url(
+            settings.redis_url.get_secret_value(),
+            decode_responses=False,
+            socket_connect_timeout=1.0,
+            socket_timeout=1.0,
+        )
+        backend = RedisCacheBackend(client)
+    else:
+        backend = MemoryCacheBackend()
+    return ServiceGuard(
+        backend,
+        policy=policy,
+        kb_ttl=settings.kb_cache_ttl,
+        fail_closed=settings.generator == "model",
+    )
 
 
 def make_objects(settings: ServiceSettings):

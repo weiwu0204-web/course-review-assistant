@@ -32,7 +32,7 @@ class Ask(BaseModel):
     scope: Annotated[str, Field(max_length=280)] | None = None
 
 
-def register(router: APIRouter, study: StudyService, current_owner) -> None:
+def register(router: APIRouter, study: StudyService, current_owner, guard=None) -> None:
     @router.post("/courses/{course}/knowledge-bases", status_code=201, tags=["study"])
     def build(course: Id, body: MaterialsInput, owner: str = Depends(current_owner)):
         return study.create(owner, course, body.materials)
@@ -51,6 +51,8 @@ def register(router: APIRouter, study: StudyService, current_owner) -> None:
 
     @router.post("/knowledge-bases/{kb_id}/ask", tags=["study"])
     def ask(kb_id: Id, body: Ask, owner: str = Depends(current_owner)):
+        if guard is not None:
+            guard.check_rate("ask", owner)
         question = body.question.strip()
         if not question:
             raise ServiceError(422, "问题不能为空")
