@@ -1,6 +1,6 @@
 ---
 status: current
-verified: 274dde4
+verified: 61ef260
 ---
 
 # 编码与测试规范
@@ -24,7 +24,7 @@ verified: 274dde4
 - **桌面版（`app/api/routes.py` 等）**：保持既有 `app/services/errors.py` 用户向提示契约兼容。
 
 ## 4. 数据库与外部 IO 边界
-- 服务版持久化统一使用 **SQLAlchemy Core**（显式 `select / insert / update` + `.mappings()`），表定义集中在 `migrations/v0001.py`、`migrations/v0002.py`，不使用隐式懒加载 ORM 实体。
+- 服务版持久化统一使用 **SQLAlchemy Core**（显式 `select / insert / update` + `.mappings()`），表定义集中在 `migrations/v0001.py`、`migrations/v0002.py`，不使用隐式懒加载 ORM 实体；调用多行批量插入 `conn.execute(insert(table), rows)` 时，必须保证列表中每个字典的键集合完全一致（SQLAlchemy 仅按首元素键集合编译 SQL 列名，后续元素多出的可选键会被静默忽略）。
 - 只读查询使用 `with self.db.engine.connect() as conn:`；状态写入使用 `with self.db.engine.begin() as conn:` **短事务**。
 - **硬性禁令**：严禁在 `engine.begin()` 事务块内执行课件解析（`extract_any`）、对象存储流传输（`objects.put/open`）或模型 API 调用。时间比较统一使用数据库时钟 `self.db.now(conn)` / `self.db.clock()`，不混用应用进程本地时间判断租约或会话过期。
 

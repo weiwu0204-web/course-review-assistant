@@ -1,6 +1,6 @@
 ---
 status: current
-verified: 0ba5198
+verified: 61ef260
 ---
 
 # 文档索引（Single Source of Truth）

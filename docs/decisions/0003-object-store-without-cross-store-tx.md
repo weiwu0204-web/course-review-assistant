@@ -1,6 +1,6 @@
 ---
 status: current
-verified: 0ba5198
+verified: 61ef260
 ---
 
 # 0003：无跨存储事务下先落盘不可变对象再发布数据库引用

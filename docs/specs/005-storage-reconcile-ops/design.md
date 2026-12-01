@@ -1,6 +1,6 @@
 ---
 status: current
-verified: 0ba5198
+verified: 61ef260
 ---
 
 # 005 技术方案：对象存储孤儿文件宽限期对账清理与卡死任务巡检
@@ -13,13 +13,12 @@ verified: 0ba5198
   - `scripts/service_admin.py`：抽出可直调返回退出码的 `run(argv=None) -> int` 入口，新增 `reconcile-objects` 与 `inspect-jobs` 两个子命令（均支持人类可读摘要与 `--json` 结构化输出）。
 - **不触碰模块**：`migrations/`、`app/services/**`、`app/api/**`、`app/courses/**`、`app/study/**`、`app/worker/**` 及第三方依赖清单。
 
-## 2. 双重防竞态对账设计（Happens-Before 顺序 + 宽限期）
-1. **空库熔断前置检查**：在访问对象存储前先调用 `_ensure_db_ready(db)`（捕获底层 `SQLAlchemyError` 防止空库缺表抛未处理异常），确认 `schema_revisions=1` 且增量迁移已就绪；未就绪立即抛出 `MaintenanceError`。
-2. **先列举对象快照，后读取数据库引用集**：
-   - 第一步：仅遍历受管前缀 `("materials/", "results/", "knowledge/")` 调用 `objects.list_objects(prefix)` 获取候选对象快照。
-   - 第二步：开启数据库短只读连接获取统一基准时钟 `now = db.now(conn)`，并合并查询 `material_revisions.object_key`、`jobs.result_key`（非空）、`knowledge_bases.object_key` 构成内存集合 `referenced`。
-   - **时序安全性证明**：凡在第一步列举结束前已完成“先写对象、后提交数据库”闭环的记录，第二步查库必定可见；凡在列举时尚处于“刚写完对象、尚未提交数据库”的在途请求，其对象 `modified_at` 距 `now` 极近，必定命中 `now - modified_at < grace_seconds` 被归入 `skipped_recent` 跳过（含时钟轻微快移使 `now < modified_at` 的情形）。
-3. **限额与删除执行**：按 `key` 字典序稳定排序孤儿候选列表，截取前 `limit` 项；仅当 `delete=True` 时逐个调用 `objects.remove(key)`（在数据库事务外执行对象 IO）。
+## 2. 多重防竞态与防误配对账设计
+1. **前置表结构与异库零引用熔断**：在实例化和访问对象存储前先调用 `ensure_db_ready(db)` 校验迁移标记与核心业务表存在；当 `delete=True` 且扫描出孤儿但 `referenced == 0` 时，默认拦截并提示疑似连错空库/异库（需显式 `--allow-unreferenced-store` 才放行）。
+2. **先列举对象快照，后读取数据库引用集 + 删除前二次复查**：
+   - 第一步：仅遍历受管前缀 `("materials/", "results/", "knowledge/")` 调用 `objects.list_objects(prefix)`（`LocalObjects` 基于 `os.scandir` 从最长完整目录前缀遍历、拒绝符号链接/junction、跳过并发消失文件；`S3Objects` 校验截断页必须携带未重复的 `NextContinuationToken`）。
+   - 第二步：在只读一致性快照中获取 `min(db.now(conn), wall_clock)` 作为保守基准时间，合并三张表引用集 `referenced`，并在 `--delete` 下强制 `grace_seconds >= 60` 且于 `objects.remove` 前二次复查候选键是否刚完成入库。
+3. **一致性只读巡检与退出码隔离**：`inspect_jobs` 在单个只读事务快照内完成全部计数与明细查询，对 `failed` 错误码按已知枚举白名单累加（未知或空值统一归入 `unknown`，防覆盖与敏感原文泄露）；CLI 自定义 `ArgumentParser.error` 将参数错误统一映射为退出码 `1`，使退出码 `2` 专用于 `--fail-on-stalled` 告警。
 
 ## 3. 只读卡死任务巡检与 CLI 契约
 - **查询逻辑（`inspect_jobs`）**：在单个短只读连接内读取 `db.now(conn)` 并执行四组轻量聚合/过滤查询（不加 `FOR UPDATE` 锁）：
