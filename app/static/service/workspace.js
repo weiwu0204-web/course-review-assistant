@@ -4,7 +4,7 @@ import { changeBatch, download, loadBatches, refreshBatch, resetBatch, submitBat
 import { ask, buildBase, loadBases, resetStudy, selectBase } from "./study.js";
 
 let account = "", course = "", view = 0, session = 0;
-let materials = [];
+let materials = [], providers = [];
 const selected = new Set();
 
 function notice(text, error = false) {
@@ -27,7 +27,11 @@ function resetAccount() {
   $("materials").replaceChildren();
   $("account-name").textContent = "";
   $("stats").textContent = "";
+  $("model-status").textContent = "";
+  $("clear-model-key").hidden = true;
+  $("model-tier-wrap").hidden = true;
   $("repair-option").hidden = true;
+  $("model-form").reset();
   $("upload-form").reset();
   $("batch-form").reset();
   $("ask-form").reset();
@@ -79,6 +83,33 @@ async function stats() {
   const rollup = await json("/stats");
   if (expected === session) {
     $("stats").textContent = `手册任务 ${rollup.batch_count} · 知识库 ${rollup.kb_count} · 问答 ${rollup.qa_count}`;
+  }
+}
+
+function paintProviderTiers() {
+  const form = $("model-form");
+  const current = providers.find(item => item.id === form.elements.provider_id.value);
+  const tiers = current?.tiers || [];
+  $("model-tier-wrap").hidden = !tiers.length;
+  form.elements.tier.replaceChildren(...tiers.map(item => option(item.id, item.label)));
+  if (current?.default_tier) form.elements.tier.value = current.default_tier;
+}
+
+async function refreshModelSettings(expected = session) {
+  const [status, caps] = await Promise.all([json("/model-settings"), json("/capabilities")]);
+  if (session !== expected) return;
+  $("repair-option").hidden = !caps.auto_repair;
+  $("clear-model-key").hidden = !status.configured;
+  if (status.configured) {
+    const tierNote = status.tier ? ` · ${status.tier}` : "";
+    $("model-status").textContent = `已绑定个人 Key：${status.provider_name}${tierNote}（${status.key_tail}）`;
+    $("model-form").elements.provider_id.value = status.provider_id;
+    paintProviderTiers();
+    if (status.tier) $("model-form").elements.tier.value = status.tier;
+  } else if (status.effective_mode === "byok_unconfigured") {
+    $("model-status").textContent = "尚未绑定个人 API Key；生成手册或提问前请先保存你自己的 Key。";
+  } else {
+    $("model-status").textContent = "未绑定个人 API Key（当前使用演示预览或服务端默认配置）。";
   }
 }
 
@@ -165,9 +196,13 @@ bind("login-form", "submit", async form => {
   $("logout").hidden = false;
   $("account-name").textContent = account;
   const expected = session;
-  await Promise.all([courses(), stats(), json("/capabilities").then(data => {
-    if (session === expected) $("repair-option").hidden = !data.auto_repair;
-  })]);
+  const providerList = await json("/model-providers");
+  if (session === expected) {
+    providers = providerList.providers || [];
+    $("model-form").elements.provider_id.replaceChildren(...providers.map(p => option(p.id, p.name)));
+    paintProviderTiers();
+  }
+  await Promise.all([courses(), stats(), refreshModelSettings(expected)]);
 });
 
 bind("logout", "click", async () => {
@@ -189,6 +224,32 @@ bind("course-form", "submit", async form => {
 
 bind("course", "change", select => openCourse(select.value));
 $("upload-form").elements.kind.addEventListener("change", paintUpload);
+$("model-form").elements.provider_id.addEventListener("change", paintProviderTiers);
+
+bind("model-form", "submit", async form => {
+  const expected = session;
+  await json("/model-settings", {
+    method: "PUT",
+    body: {
+      provider_id: form.elements.provider_id.value,
+      tier: form.elements.tier.value || "",
+      api_key: form.elements.api_key.value,
+    },
+  });
+  if (session !== expected) return;
+  form.elements.api_key.value = "";
+  await refreshModelSettings(expected);
+  notice("个人 API Key 已加密保存。");
+});
+
+bind("clear-model-key", "click", async button => {
+  const expected = session;
+  await json("/model-settings", { method: "DELETE" });
+  if (session !== expected) return;
+  button.disabled = false;
+  await refreshModelSettings(expected);
+  notice("已清除个人 API Key。");
+});
 
 bind("upload-form", "submit", async form => {
   if (!course) return;

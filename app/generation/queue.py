@@ -19,6 +19,7 @@ class Claim:
     exam_key: str | None
     exam_name: str | None
     options: dict
+    owner_id: str = ""
 
 
 class JobQueue:
@@ -66,14 +67,15 @@ class JobQueue:
                 source = conn.execute(select(revisions.c.name, revisions.c.object_key).where(
                     revisions.c.id == row["revision_id"],
                 )).one()
-                batch = conn.execute(select(batches.c.options, batches.c.exam_revision_id).where(
+                batch = conn.execute(select(batches.c.owner_id, batches.c.options, batches.c.exam_revision_id).where(
                     batches.c.id == row["batch_id"],
                 )).one()
                 exam = conn.execute(select(revisions.c.name, revisions.c.object_key).where(
                     revisions.c.id == batch.exam_revision_id,
                 )).first() if batch.exam_revision_id else None
                 return Claim(row["id"], token, source.object_key, source.name,
-                             exam.object_key if exam else None, exam.name if exam else None, batch.options)
+                             exam.object_key if exam else None, exam.name if exam else None,
+                             batch.options, batch.owner_id)
             return None
 
     def renew(self, claim: Claim) -> bool:

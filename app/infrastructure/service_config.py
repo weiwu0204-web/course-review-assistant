@@ -31,7 +31,8 @@ class ServiceSettings(BaseSettings):
     rate_limit_login: int = Field(default=10, gt=0)
     rate_limit_ask: int = Field(default=20, gt=0)
     rate_limit_batch: int = Field(default=10, gt=0)
-    generator: Literal["demo", "model"] = "demo"
+    credential_secret: SecretStr | None = None
+    generator: Literal["demo", "model", "byok"] = "demo"
     model_api_key: SecretStr | None = None
     model_base_url: str = "https://api.deepseek.com"
     model_name: str = ""
@@ -47,7 +48,7 @@ class ServiceSettings(BaseSettings):
         return {"price_in": self.model_price_input, "price_out": self.model_price_output}
 
     def model_settings(self) -> Settings | None:
-        if self.generator == "demo" or not self.model_api_key or not self.model_name:
+        if self.generator != "model" or not self.model_api_key or not self.model_name:
             return None
         return Settings(
             _env_file=None, ai_api_key=self.model_api_key.get_secret_value(), ai_base_url=self.model_base_url,

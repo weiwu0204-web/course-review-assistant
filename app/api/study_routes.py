@@ -60,9 +60,11 @@ def register(router: APIRouter, study: StudyService, current_owner, guard=None) 
         if body.scope and body.scope not in kb.files:
             raise ServiceError(422, "课件不在当前知识库内")
 
+        events = study.ask(kb, question, body.topk, body.scope, owner=owner)
+
         def stream():
             try:
-                for event in study.ask(kb, question, body.topk, body.scope):
+                for event in events:
                     yield encode_sse(event)
             except Exception as exc:
                 logger.warning("Study stream failed (%s)", type(exc).__name__)

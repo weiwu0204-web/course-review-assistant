@@ -6,6 +6,7 @@ from app.infrastructure.cache_store import (
     RedisCacheBackend,
     ServiceGuard,
 )
+from app.infrastructure.credentials import CredentialBox, CredentialStore
 from app.infrastructure.database import Database
 from app.infrastructure.object_store import LocalObjects, S3Objects
 from app.infrastructure.service_config import ServiceSettings
@@ -13,6 +14,12 @@ from app.infrastructure.service_config import ServiceSettings
 
 def make_database(settings: ServiceSettings) -> Database:
     return Database(settings.database_url.get_secret_value())
+
+
+def make_credentials(settings: ServiceSettings, db: Database) -> CredentialStore:
+    secret = settings.credential_secret.get_secret_value() if settings.credential_secret else ""
+    box = CredentialBox(secret) if secret.strip() else None
+    return CredentialStore(db, box)
 
 
 def make_guard(settings: ServiceSettings) -> ServiceGuard:

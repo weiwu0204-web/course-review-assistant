@@ -35,6 +35,7 @@ verified: 274dde4
 | [ADR 0004：按页 BM25 与读取时从分块重建索引](decisions/0004-bm25-rebuilt-per-library.md) | `current` | 零向量库依赖的实测依据与多实例无状态设计 |
 | [ADR 0005：知识库问答使用 SSE 单向流](decisions/0005-sse-for-qa.md) | `current` | 来源、流式答案与引用核验的事件流协议取舍 |
 | [ADR 0006：Redis 不可变分块缓存、滑动窗口限流与分级降级](decisions/0006-redis-cache-and-degradation.md) | `current` | 先鉴权后缓存、Lua 原子限流及 Fail-open/Fail-closed 降级策略 |
+| [ADR 0007：绑定账号身份的 AES-256-GCM 用户密钥托管（BYOK）](decisions/0007-byok-aead-credentials.md) | `current` | 只写不回显、AEAD 防跨账号密文移植与 Worker 实时解密止损 |
 | [复盘：001/002 服务版重构过程与改进](retros/2026-11-service-refactor.md) | `current` | 早期提交粒度、规格留痕与语料脱敏问题复盘及对应新机制 |
 
 ---
@@ -46,6 +47,7 @@ verified: 274dde4
 | [001 服务基础规格](specs/001-courseware-revision/spec.md) · [方案](specs/001-courseware-revision/design.md) · [任务](specs/001-courseware-revision/tasks.md) | `current` | 登录归属隔离、课件版本固定、幂等批次、租约队列与单节重试 |
 | [002 学习工作台规格](specs/002-service-study/spec.md) · [方案](specs/002-service-study/design.md) · [任务](specs/002-service-study/tasks.md) | `current` | 固定版本知识库、SSE 引用问答、生成诊断、兼容迁移与静态工作台 |
 | [003 Redis 缓存与限流规格](specs/003-redis-cache-ratelimit/spec.md) · [澄清](specs/003-redis-cache-ratelimit/clarify.md) · [方案](specs/003-redis-cache-ratelimit/design.md) · [任务](specs/003-redis-cache-ratelimit/tasks.md) | `current` | 知识库 TTL 热点缓存、关键写接口滑动窗口限流与故障分级降级 |
+| [004 多账号 BYOK 密钥托管规格](specs/004-byok-credentials/spec.md) · [澄清](specs/004-byok-credentials/clarify.md) · [方案](specs/004-byok-credentials/design.md) · [任务](specs/004-byok-credentials/tasks.md) | `current` | 个人 API Key AES-GCM 加密托管、跨账号隔离、清除即止损与工作台设置栏 |
 | [服务版启动与回滚手册](runbooks/service-preview.md) | `current` | Docker Compose 启动、增量迁移与镜像快速回滚步骤 |
 | [服务版验收记录](runbooks/service-verification.md) | `current` | 隔离 MySQL / SeaweedFS / 跨进程故障恢复 / 浏览器与回滚实测记录 |
 | [评测语料与复现说明](../eval/README.md) | `current` | 私有语料脱敏边界、评测脚本用法与历史实测指标汇总 |

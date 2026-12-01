@@ -7,7 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.generation.queue import JobQueue
 from app.infrastructure.service_config import ServiceSettings
-from app.infrastructure.service_runtime import make_database, make_objects
+from app.infrastructure.service_runtime import make_credentials, make_database, make_objects
 from app.worker.generator import make_generator
 from app.worker.runner import Worker
 
@@ -25,8 +25,9 @@ def main() -> None:
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: stopped.set())
     try:
+        creds = make_credentials(config, db)
         worker = Worker(JobQueue(db, lease_seconds=config.lease_seconds), make_objects(config),
-                        make_generator(config))
+                        make_generator(config, credentials=creds))
         while not stopped.is_set():
             try:
                 worked = worker.run_one()
