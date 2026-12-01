@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 import time
 
-from sqlalchemy import and_, func, inspect, select
+from sqlalchemy import LargeBinary, and_, cast, func, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.infrastructure.database import Database
@@ -26,6 +26,18 @@ class MaintenanceError(RuntimeError):
     pass
 
 
+def validate_reconcile_params(*, grace_seconds: int, limit: int, delete: bool) -> None:
+    if not (0 <= grace_seconds <= MAX_SECONDS) or not (1 <= limit <= MAX_LIMIT):
+        raise ValueError("grace_seconds or limit out of allowed bounds")
+    if delete and grace_seconds < MIN_DELETE_GRACE_SECONDS:
+        raise MaintenanceError(f"启用物理删除时宽限期不得小于 {MIN_DELETE_GRACE_SECONDS} 秒")
+
+
+def validate_inspect_params(*, queued_stale_seconds: int, limit: int) -> None:
+    if not (1 <= queued_stale_seconds <= MAX_SECONDS) or not (1 <= limit <= MAX_LIMIT):
+        raise ValueError("queued_stale_seconds or limit out of allowed bounds")
+
+
 def ensure_db_ready(db: Database) -> None:
     # 先校验迁移版本与核心业务表齐全，防止误连未初始化或残缺库误删正常对象。
     try:
@@ -41,21 +53,17 @@ def ensure_db_ready(db: Database) -> None:
 
 @contextmanager
 def _readonly_snapshot(db: Database):
-    # 使用无写锁的一致性只读快照，保证同一轮巡检的计数与明细来自同一时间切面，且不阻塞 Worker 领任务。
+    # 使用单事务级（非 SESSION 级）一致性只读快照，不污染连接池会话隔离级别，且不阻塞 Worker 领任务。
     with db.engine.connect() as conn:
         if db.sqlite:
             conn.exec_driver_sql("BEGIN DEFERRED")
-            try:
-                yield conn
-            finally:
-                conn.rollback()
         else:
-            conn.exec_driver_sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             conn.exec_driver_sql("START TRANSACTION READ ONLY")
-            try:
-                yield conn
-            finally:
-                conn.rollback()
+        try:
+            yield conn
+        finally:
+            conn.rollback()
 
 
 def _query_referenced_subset(db: Database, candidate_keys: list[str]) -> set[str]:
@@ -86,14 +94,10 @@ def reconcile_objects(
     allow_unreferenced_store: bool = False,
     now: int | None = None,
 ) -> dict:
-    if not (0 <= grace_seconds <= MAX_SECONDS) or not (1 <= limit <= MAX_LIMIT):
-        raise ValueError("grace_seconds or limit out of allowed bounds")
-    if delete and grace_seconds < MIN_DELETE_GRACE_SECONDS:
-        raise MaintenanceError(f"启用物理删除时宽限期不得小于 {MIN_DELETE_GRACE_SECONDS} 秒")
+    validate_reconcile_params(grace_seconds=grace_seconds, limit=limit, delete=delete)
     ensure_db_ready(db)
 
-    # 先列举对象存储快照，再读取数据库引用集：凡在列举完成前已提交入库的引用必定可见；
-    # 列举时刚落盘尚未提交事务的在途对象，由保守时钟下界 + grace_seconds + 删除前二次复核三重保护。
+    # 先列举对象存储快照，再读取数据库引用集；整数秒差使用 <= grace_seconds 补偿亚秒截断，避免提前 0.9s 判定到期。
     scanned: list[StoredObject] = []
     for prefix in MANAGED_PREFIXES:
         scanned.extend(objects.list_objects(prefix))
@@ -111,7 +115,7 @@ def reconcile_objects(
     for item in scanned:
         if item.key in referenced:
             referenced_count += 1
-        elif current_now - item.modified_at < grace_seconds:
+        elif current_now - item.modified_at <= grace_seconds:
             skipped_recent += 1
         else:
             orphans.append(item)
@@ -127,10 +131,11 @@ def reconcile_objects(
     deleted_bytes = 0
     if delete and selected:
         late_referenced = _query_referenced_subset(db, [item.key for item in selected])
+        if late_referenced:
+            referenced_count += len(late_referenced)
+            orphans = [item for item in orphans if item.key not in late_referenced]
+            selected = [item for item in selected if item.key not in late_referenced]
         for item in selected:
-            if item.key in late_referenced:
-                referenced_count += 1
-                continue
             objects.remove(item.key)
             deleted_keys.append(item.key)
             deleted_bytes += item.size
@@ -159,8 +164,7 @@ def inspect_jobs(
     limit: int = 50,
     now: int | None = None,
 ) -> dict:
-    if not (1 <= queued_stale_seconds <= MAX_SECONDS) or not (1 <= limit <= MAX_LIMIT):
-        raise ValueError("queued_stale_seconds or limit out of allowed bounds")
+    validate_inspect_params(queued_stale_seconds=queued_stale_seconds, limit=limit)
     ensure_db_ready(db)
 
     with _readonly_snapshot(db) as conn:
@@ -170,11 +174,19 @@ def inspect_jobs(
             if status in counts:
                 counts[status] = int(count)
 
+        # 按字节级表达式分组，防止 MySQL 大小写不敏感排序规则把非法大写字符串合并进合法错误码。
+        raw_err_col = cast(jobs.c.error, LargeBinary)
         failed_errors: dict[str, int] = {}
-        for err, count in conn.execute(
-            select(jobs.c.error, func.count()).where(jobs.c.status == "failed").group_by(jobs.c.error)
+        for raw_err, count in conn.execute(
+            select(raw_err_col, func.count()).where(jobs.c.status == "failed").group_by(raw_err_col)
         ).all():
-            bucket = err if err in KNOWN_JOB_ERRORS else "unknown"
+            if isinstance(raw_err, (bytes, bytearray)):
+                decoded = raw_err.decode("utf-8", errors="replace")
+            elif isinstance(raw_err, str):
+                decoded = raw_err
+            else:
+                decoded = ""
+            bucket = decoded if decoded in KNOWN_JOB_ERRORS else "unknown"
             failed_errors[bucket] = failed_errors.get(bucket, 0) + int(count)
 
         expired_cond = and_(

@@ -16,6 +16,8 @@ from app.infrastructure.maintenance import (
     ensure_db_ready,
     inspect_jobs,
     reconcile_objects,
+    validate_inspect_params,
+    validate_reconcile_params,
 )
 from app.infrastructure.object_store import ObjectStoreError
 from app.infrastructure.service_config import ServiceSettings
@@ -27,15 +29,19 @@ class _AdminParserError(Exception):
 
 
 class _AdminArgumentParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
     def error(self, message: str) -> None:
-        # 退出码 2 专用于 inspect-jobs --fail-on-stalled 告警，参数语法错误统一归为退出码 1。
+        # 退出码 2 专用于 inspect-jobs --fail-on-stalled 告警；不回显原始命令行值以防误传敏感串入日志。
         self.print_usage(sys.stderr)
-        raise _AdminParserError(message)
+        raise _AdminParserError("invalid CLI arguments")
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = _AdminArgumentParser(description=__doc__)
-    cmds = parser.add_subparsers(dest="cmd", required=True)
+    cmds = parser.add_subparsers(dest="cmd", required=True, parser_class=_AdminArgumentParser)
     cmds.add_parser("migrate")
     user = cmds.add_parser("create-user")
     user.add_argument("username")
@@ -91,14 +97,23 @@ def _print_inspect(report: dict) -> None:
 def run(argv: list[str] | None = None) -> int:
     try:
         args = _build_parser().parse_args(argv)
-    except _AdminParserError as exc:
-        print(f"Error: invalid arguments ({exc})", file=sys.stderr)
+    except _AdminParserError:
+        print("Error: 命令行参数无效", file=sys.stderr)
         return 1
     except SystemExit as exc:
         return 0 if exc.code in (None, 0) else 1
 
     db = None
     try:
+        if args.cmd == "reconcile-objects":
+            validate_reconcile_params(
+                grace_seconds=args.grace_seconds, limit=args.limit, delete=args.delete,
+            )
+        elif args.cmd == "inspect-jobs":
+            validate_inspect_params(
+                queued_stale_seconds=args.queued_stale_seconds, limit=args.limit,
+            )
+
         settings = ServiceSettings()
         db = make_database(settings)
         if args.cmd == "migrate":
@@ -118,7 +133,7 @@ def run(argv: list[str] | None = None) -> int:
             print("Account created.")
             return 0
         if args.cmd == "reconcile-objects":
-            # 先确认数据库就绪再实例化存储后端，避免在数据库异常时创建本地目录或访问错误桶。
+            # 先确认参数与数据库就绪再实例化存储后端，避免在异常时创建本地目录或访问错误桶。
             ensure_db_ready(db)
             report = reconcile_objects(
                 db,

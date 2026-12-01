@@ -62,6 +62,15 @@ def test_local_and_paginated_s3_list_objects_consistently(tmp_path):
         ("materials/m1/r1", 5, 1700000100),
     ]
     assert [x.key for x in store.list_objects("materials/m")] == ["materials/m1/r1"]
+    bad_case = store.root / "knowledge" / "BadCase"
+    bad_case.mkdir(parents=True, exist_ok=True)
+    (bad_case / "item1").write_bytes(b"ignore")
+    try:
+        assert [x.key for x in store.list_objects("knowledge/")] == ["knowledge/k1"]
+        assert [x.key for x in store.list_objects("knowledge/b")] == []
+    finally:
+        (bad_case / "item1").unlink(missing_ok=True)
+        bad_case.rmdir()
     all_local = store.list_objects()
     assert [x.key for x in all_local] == [
         "knowledge/k1",
@@ -167,7 +176,8 @@ def test_reconcile_protects_referenced_and_recent_deletes_old_orphans_with_limit
 
         recent_key = "materials/inflight01/rev02"
         store.put(recent_key, BytesIO(b"uploading-now"), 13)
-        os.utime(store.root / recent_key, (now - 120, now - 120))
+        os.utime(store.root / recent_key, (now - 3600, now - 3600))
+        monkeypatch.setattr(Database, "now", lambda self, conn: now)
 
         dry = reconcile_objects(db, store, grace_seconds=3600, limit=2, delete=False, now=now)
         assert dry["mode"] == "dry_run"
@@ -267,6 +277,9 @@ def test_reconcile_rejects_uninitialized_db_and_ignores_unmanaged_prefixes(tmp_p
         # 已完成迁移但与当前桶零引用匹配的异库/新空库，默认必须拒绝物理删除以防配错库误删整桶
         with pytest.raises(MaintenanceError):
             reconcile_objects(ready_db, store, grace_seconds=60, delete=True)
+        assert (store.root / "materials/m1/r1").is_file()
+        monkeypatch.setenv("PPT_SERVICE_DATABASE_URL", ready_url)
+        assert service_admin.run(["reconcile-objects", "--delete", "--allow"]) == 1
         assert (store.root / "materials/m1/r1").is_file()
 
         res = reconcile_objects(
@@ -386,8 +399,11 @@ def test_inspect_jobs_reports_stalled_and_cli_exit_codes_without_leaking_content
         monkeypatch.setenv("PPT_SERVICE_DATABASE_URL", db_url)
         monkeypatch.setenv("PPT_SERVICE_OBJECT_BACKEND", "local")
         monkeypatch.setenv("PPT_SERVICE_LOCAL_OBJECTS", str(store.root))
+        monkeypatch.setattr(Database, "now", lambda self, conn: now)
 
-        assert service_admin.run(["inspect-jobs", "--limit", "abc"]) == 1
+        capsys.readouterr()
+        assert service_admin.run(["inspect-jobs", "--limit", "SECRET_BAD_ARG"]) == 1
+        assert "SECRET_BAD_ARG" not in capsys.readouterr().err
         assert service_admin.run(["inspect-jobs", "--limit", "0"]) == 1
 
         capsys.readouterr()

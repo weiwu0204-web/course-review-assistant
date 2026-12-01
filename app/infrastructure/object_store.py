@@ -15,7 +15,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 SEG_RE = re.compile(r"[a-z0-9]+")
 KEY_RE = re.compile(r"[a-z0-9]+(?:/[a-z0-9]+)*")
 PREFIX_RE = re.compile(r"[a-z0-9]+(?:/[a-z0-9]+)*/?")
-_IS_JUNCTION = getattr(os.path, "isjunction", lambda _: False)
+_REPARSE_ATTR = getattr(stat_mod, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 
 class ObjectStoreError(RuntimeError):
@@ -37,9 +37,14 @@ class Objects(Protocol):
     def ready(self) -> bool: ...
 
 
-def _is_link(path: Path | str) -> bool:
-    raw = os.fspath(path)
-    return os.path.islink(raw) or bool(_IS_JUNCTION(raw))
+def _lstat_no_reparse(path: Path | str) -> os.stat_result | None:
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if stat_mod.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & _REPARSE_ATTR):
+        raise ObjectStoreError("symlink or junction not allowed")
+    return st
 
 
 class LocalObjects:
@@ -47,32 +52,51 @@ class LocalObjects:
 
     def __init__(self, root: Path):
         self.root = Path(os.path.abspath(root))
-        if _is_link(self.root):
-            raise ObjectStoreError("object root must not be a link")
-        self.root.mkdir(parents=True, exist_ok=True)
+        try:
+            _lstat_no_reparse(self.root)
+            self.root.mkdir(parents=True, exist_ok=True)
+            root_st = _lstat_no_reparse(self.root)
+            if root_st is None or not stat_mod.S_ISDIR(root_st.st_mode):
+                raise ObjectStoreError("object root is not a directory")
+        except ObjectStoreError:
+            raise
+        except OSError as exc:
+            raise ObjectStoreError("could not initialize object root") from exc
 
-    def _path(self, key: str) -> Path:
+    def _verified_path(self, key: str, *, exact_case: bool = False) -> Path:
         if not KEY_RE.fullmatch(key):
             raise ValueError("Invalid internal object key")
-        if _is_link(self.root):
-            raise ObjectStoreError("symlink or junction not allowed")
+        root_st = _lstat_no_reparse(self.root)
+        if root_st is None or not stat_mod.S_ISDIR(root_st.st_mode):
+            raise ObjectStoreError("object root is not available")
         cur = self.root
         for part in key.split("/"):
+            if exact_case and cur.is_dir():
+                try:
+                    names = set(os.listdir(cur))
+                except OSError as exc:
+                    raise ObjectStoreError("could not inspect object directory") from exc
+                if part in names:
+                    pass
+                elif any(n.lower() == part for n in names):
+                    raise ObjectStoreError("case-mismatched object path rejected")
             cur = cur / part
-            if _is_link(cur):
-                raise ObjectStoreError("symlink or junction not allowed")
+            _lstat_no_reparse(cur)
         return cur
 
     def put(self, key: str, source: BinaryIO, size: int) -> None:
-        path = self._path(key)
+        path = self._verified_path(key, exact_case=True)
         created = False
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
+            _lstat_no_reparse(path.parent)
             with path.open("xb") as dst:
                 created = True
                 copyfileobj(source, dst, length=1024 * 1024)
                 if dst.tell() != size:
                     raise OSError("Object length did not match")
+        except ObjectStoreError:
+            raise
         except OSError as exc:
             if created:
                 self.remove(key)
@@ -81,46 +105,68 @@ class LocalObjects:
     @contextmanager
     def open(self, key: str):
         try:
-            reader = self._path(key).open("rb")
+            reader = self._verified_path(key, exact_case=True).open("rb")
+        except ObjectStoreError:
+            raise
         except OSError as exc:
             raise ObjectStoreError("could not open object") from exc
         with reader:
             yield reader
 
     def remove(self, key: str) -> None:
+        if not KEY_RE.fullmatch(key):
+            raise ValueError("Invalid internal object key")
+        parts = key.split("/")
+        if os.name != "nt" and os.supports_dir_fd:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_DIRECTORY", 0)
+            fds: list[int] = []
+            try:
+                fd = os.open(self.root, flags)
+                fds.append(fd)
+                for part in parts[:-1]:
+                    fd = os.open(part, flags, dir_fd=fd)
+                    fds.append(fd)
+                st = os.lstat(parts[-1], dir_fd=fds[-1])
+                if stat_mod.S_ISLNK(st.st_mode) or not stat_mod.S_ISREG(st.st_mode):
+                    raise ObjectStoreError("refusing to delete non-regular object")
+                os.unlink(parts[-1], dir_fd=fds[-1])
+            except FileNotFoundError:
+                return
+            except ObjectStoreError:
+                raise
+            except OSError as exc:
+                raise ObjectStoreError("could not delete object") from exc
+            finally:
+                for fd in reversed(fds):
+                    os.close(fd)
+            return
+
         try:
-            self._path(key).unlink(missing_ok=True)
+            target = self._verified_path(key, exact_case=True)
+            st = _lstat_no_reparse(target)
+            if st is None:
+                return
+            if not stat_mod.S_ISREG(st.st_mode):
+                raise ObjectStoreError("refusing to delete non-regular object")
+            os.unlink(target)
+        except FileNotFoundError:
+            return
+        except ObjectStoreError:
+            raise
         except OSError as exc:
             raise ObjectStoreError("could not delete object") from exc
 
     def list_objects(self, prefix: str = "") -> list[StoredObject]:
         if prefix and not PREFIX_RE.fullmatch(prefix):
             raise ValueError("Invalid internal object prefix")
-        if _is_link(self.root):
-            raise ObjectStoreError("symlink or junction not allowed")
-
-        if not prefix:
-            dir_parts: list[str] = []
-        elif prefix.endswith("/"):
-            dir_parts = prefix[:-1].split("/")
-        elif "/" in prefix:
-            dir_parts = prefix.rsplit("/", 1)[0].split("/")
-        else:
-            dir_parts = []
-
         try:
-            start_dir = self.root
-            for part in dir_parts:
-                start_dir = start_dir / part
-                if _is_link(start_dir):
-                    raise ObjectStoreError("symlink or junction not allowed")
-                if not start_dir.exists():
-                    return []
-                if not start_dir.is_dir():
-                    return []
+            root_st = _lstat_no_reparse(self.root)
+            if root_st is None or not stat_mod.S_ISDIR(root_st.st_mode):
+                raise ObjectStoreError("object root is not a directory")
 
+            # 统一从 root 按磁盘真实目录项精确匹配名称并做前缀剪枝，防止 Windows 大小写折叠伪装受管前缀。
             items: list[StoredObject] = []
-            stack: list[tuple[str, str]] = [(os.fspath(start_dir), "/".join(dir_parts))]
+            stack: list[tuple[str, str]] = [(os.fspath(self.root), "")]
             while stack:
                 cur_dir, rel_dir = stack.pop()
                 try:
@@ -129,18 +175,15 @@ class LocalObjects:
                     continue
                 with scanner as entries:
                     for entry in entries:
-                        if entry.is_symlink() or _is_link(entry.path):
-                            raise ObjectStoreError("symlink or junction not allowed")
+                        st = _lstat_no_reparse(entry.path)
+                        if st is None:
+                            continue
                         if not SEG_RE.fullmatch(entry.name):
                             continue
                         child_rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
                         if prefix and not (
                             child_rel.startswith(prefix) or prefix.startswith(child_rel + "/")
                         ):
-                            continue
-                        try:
-                            st = entry.stat(follow_symlinks=False)
-                        except FileNotFoundError:
                             continue
                         if stat_mod.S_ISDIR(st.st_mode):
                             stack.append((entry.path, child_rel))
@@ -156,7 +199,11 @@ class LocalObjects:
             raise ObjectStoreError("could not list objects") from exc
 
     def ready(self) -> bool:
-        return not _is_link(self.root) and self.root.is_dir()
+        try:
+            st = _lstat_no_reparse(self.root)
+            return st is not None and stat_mod.S_ISDIR(st.st_mode)
+        except (ObjectStoreError, OSError):
+            return False
 
 
 class S3Objects:
