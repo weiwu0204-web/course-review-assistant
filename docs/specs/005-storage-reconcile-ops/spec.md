@@ -1,6 +1,6 @@
 ---
 status: current
-verified: 111e56e
+verified: 0ba5198
 ---
 
 # 005 规格说明：对象存储孤儿文件宽限期对账清理与卡死任务巡检

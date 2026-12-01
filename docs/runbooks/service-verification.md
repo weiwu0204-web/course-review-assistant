@@ -1,9 +1,22 @@
 ---
 status: current
-verified: 274dde4
+verified: 0ba5198
 ---
 
 # 服务版验收记录
+
+## 005 对象存储孤儿宽限期对账与卡死任务巡检
+
+2026-12-01，分支 `feat/005-storage-reconcile-ops`（实现提交 `0ba5198`）。
+
+| 验证 | 环境 | 观察 |
+| --- | --- | --- |
+| 全量回归与门禁 | Python 3.13、`ruff`、Node | `ruff check .`、`check_docs`、模块边界断言与前端覆盖率检查全部通过；Python 全量 **329 通过、11 跳过**。 |
+| 宽限期孤儿对账与安全护栏 | SQLite + `LocalObjects` + 分页假 S3 客户端 | 历史课件 `v1`、最新课件 `v2`、知识库与已完成章节结果均被保护；宽限期内在途新对象记入 `skipped_recent` 零误删；默认 `dry_run` 不改存储，`--delete --limit` 分批准确清理过期孤儿；未初始化空库与半途迁移库触发 `MaintenanceError` 熔断（退出码 `1`）；`S3Objects` 自动跨 `ContinuationToken` 分页合并。 |
+| 队列卡死巡检与本地预览实测 | SQLite 合成滞留数据 + 本地 `.service-data` 预览库 | `inspect-jobs` 只读输出状态分布、错误码汇总、过期 `running` 与超时 `queued` 明细且不含课程/课件明文，`--fail-on-stalled` 在异常时返回退出码 `2`；在本地预览环境实跑 `reconcile-objects`（`scanned=2 referenced=2 orphans=0`）与 `inspect-jobs`（`stalled=False`）均正常。 |
+| 零迁移回滚兼容 | 无表结构变更 | 仅扩展基础设施层与 `scripts/service_admin.py`，切回 `004` 代码版本无需任何数据回退操作。 |
+
+百万级对象桶的增量清单扫描与外部定时告警通道对接不属本次范围。
 
 ## 004 多账号独立加密托管 API Key（BYOK）
 
