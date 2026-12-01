@@ -18,6 +18,12 @@ from app.api.study_routes import MaterialsInput
 from app.api.types import Id
 from app.courses.service import ReviewService, ServiceError
 from app.infrastructure.cache_store import GuardUnavailableError, RateLimitExceeded, ServiceGuard
+from app.infrastructure.credentials import (
+    CredentialInputError,
+    CredentialNotConfiguredError,
+    CredentialStore,
+    CredentialUnavailableError,
+)
 from app.infrastructure.object_store import ObjectStoreError
 from app.study.service import StudyService
 
@@ -35,6 +41,12 @@ class CourseInput(BaseModel):
     title: Annotated[str, Field(min_length=1, max_length=200)]
 
 
+class ModelKeyInput(BaseModel):
+    provider_id: Annotated[str, Field(min_length=1, max_length=32)]
+    api_key: Annotated[str, Field(min_length=1, max_length=256)]
+    tier: Annotated[str, Field(max_length=16)] = ""
+
+
 class BatchInput(MaterialsInput):
     exam: Id | None = None
     exam_mode: Literal["direct", "predict"] = "direct"
@@ -46,6 +58,8 @@ class BatchInput(MaterialsInput):
 
 def create_service_app(service: ReviewService, *, study: StudyService | None = None,
                        guard: ServiceGuard | None = None,
+                       credentials: CredentialStore | None = None,
+                       generator_mode: str = "demo",
                        dispose_on_shutdown: bool = False, repair_allowed: bool = True) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_):
@@ -92,6 +106,17 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
         route = getattr(request.scope.get("route"), "path", "<unknown>")
         logger.warning("Rate limit backend unavailable: %s %s", request.method, route)
         return JSONResponse({"detail": "限流服务暂不可用，已暂停模型调用"}, status_code=503)
+
+    @app.exception_handler(CredentialInputError)
+    @app.exception_handler(CredentialNotConfiguredError)
+    def credential_input_error(_, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=422)
+
+    @app.exception_handler(CredentialUnavailableError)
+    def credential_unavailable(_, exc: CredentialUnavailableError):
+        return JSONResponse({"detail": str(exc)}, status_code=503)
+
+    creds_store = credentials or CredentialStore(service.db, None)
 
     @app.exception_handler(SQLAlchemyError)
     @app.exception_handler(ObjectStoreError)
@@ -140,8 +165,28 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
         return Response(status_code=204)
 
     @api.get("/capabilities")
-    def capabilities(_owner: str = Depends(current_owner)):
-        return {"auto_repair": repair_allowed}
+    def capabilities(owner: str = Depends(current_owner)):
+        user_has_key = creds_store.has_key(owner)
+        return {"auto_repair": bool(repair_allowed or user_has_key)}
+
+    @api.get("/model-providers")
+    def model_providers(_owner: str = Depends(current_owner)):
+        return {"providers": creds_store.providers()}
+
+    @api.get("/model-settings")
+    def get_model_settings(owner: str = Depends(current_owner)):
+        return creds_store.status(owner, fallback_mode=generator_mode)
+
+    @api.put("/model-settings")
+    def save_model_settings(body: ModelKeyInput, owner: str = Depends(current_owner)):
+        if guard is not None:
+            guard.check_rate("batch", owner)
+        return creds_store.save(owner, body.provider_id, body.api_key, body.tier)
+
+    @api.delete("/model-settings", status_code=204)
+    def delete_model_settings(owner: str = Depends(current_owner)):
+        creds_store.clear(owner)
+        return Response(status_code=204)
 
     @api.post("/courses", status_code=201)
     def create_course(body: CourseInput, owner: str = Depends(current_owner)):
@@ -187,7 +232,10 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
     ):
         if guard is not None:
             guard.check_rate("batch", owner)
-        if body.enable_repair and not repair_allowed:
+        user_has_key = creds_store.has_key(owner)
+        if generator_mode == "byok" and not user_has_key:
+            raise CredentialNotConfiguredError("请先在模型设置中填入个人 API Key")
+        if body.enable_repair and not (repair_allowed or user_has_key):
             raise ServiceError(422, "当前服务未启用自动补漏")
         return service.submit(
             owner, course, key, body.materials, body.exam, body.model_dump(exclude={"materials", "exam"}),
@@ -217,9 +265,11 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
                         headers={"Content-Disposition": 'attachment; filename="review.md"',
                                  "Cache-Control": "private, no-store"})
 
-    study_svc = study or StudyService(service, guard=guard)
+    study_svc = study or StudyService(service, guard=guard, credentials=creds_store, generator_mode=generator_mode)
     if guard is not None and study_svc.guard is None:
         study_svc.guard = guard
+    if study_svc.credentials is None:
+        study_svc.credentials = creds_store
     study_routes.register(api, study_svc, current_owner, guard=guard)
     app.include_router(api)
     app.mount("/assets", StaticFiles(directory=SERVICE_STATIC), name="service-assets")

@@ -1,6 +1,7 @@
 """Run one leased job, storing per-attempt artifacts outside the application process."""
 
 from dataclasses import dataclass
+import inspect
 from io import BytesIO
 import logging
 from pathlib import Path
@@ -10,6 +11,7 @@ from threading import Event, Thread
 from typing import Callable
 
 from app.generation.queue import Claim, JobQueue
+from app.infrastructure.credentials import CredentialNotConfiguredError
 from app.infrastructure.object_store import Objects, ObjectStoreError
 
 logger = logging.getLogger(__name__)
@@ -32,6 +34,10 @@ class Worker:
         self.queue = queue
         self.objects = objects
         self.generate = generate
+        params = inspect.signature(generate).parameters
+        self._accepts_owner = "owner_id" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
 
     def _read(self, key: str, path: Path) -> None:
         with self.objects.open(key) as source, path.open("wb") as dest:
@@ -63,13 +69,18 @@ class Worker:
                 if claim.exam_key:
                     exam_source = workdir / ("exam" + Path(claim.exam_name or "exam.txt").suffix.lower())
                     self._read(claim.exam_key, exam_source)
-                out = self.generate(source, exam_source, claim.options, workdir)
+                extra = {"owner_id": claim.owner_id} if self._accepts_owner else {}
+                out = self.generate(source, exam_source, claim.options, workdir, **extra)
                 if not out.markdown.strip():
                     raise ValueError("Empty generated document")
             if not lost.is_set():
                 result_key = f"results/{claim.id}/{claim.token}"
                 body = out.markdown.encode("utf-8")
                 self.objects.put(result_key, BytesIO(body), len(body))
+        except CredentialNotConfiguredError:
+            logger.info("Job %s skipped: owner has no configured API key", claim.id)
+            self.queue.fail(claim, "missing_api_key")
+            return True
         except Exception as exc:
             # Exceptions from parsers and providers may contain user content.
             logger.warning("Job %s failed (%s)", claim.id, type(exc).__name__)

@@ -9,6 +9,7 @@ from sqlalchemy.engine import Connection, make_url
 
 from migrations.v0001 import metadata, schema_revisions, users
 from migrations.v0002 import applied, metadata as study_metadata
+from migrations.v0003 import metadata as credentials_metadata
 
 SCHEMA_VERSION = 1
 
@@ -58,12 +59,16 @@ class Database:
             study_metadata.create_all(conn)
             if conn.scalar(select(applied.c.version).where(applied.c.version == 2)) is None:
                 conn.execute(insert(applied).values(version=2))
+            credentials_metadata.create_all(conn)
+            if conn.scalar(select(applied.c.version).where(applied.c.version == 3)) is None:
+                conn.execute(insert(applied).values(version=3))
 
     def ready(self) -> bool:
         with self.engine.connect() as conn:
+            applied_versions = set(conn.scalars(select(applied.c.version)).all())
             return (
                 conn.scalars(select(schema_revisions.c.version)).all() == [SCHEMA_VERSION]
-                and conn.scalar(select(applied.c.version).where(applied.c.version == 2)) == 2
+                and {2, 3} <= applied_versions
             )
 
     def clock(self):

@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.config import Settings
 from app.courses.service import ReviewService, ServiceError, missing, one
 from app.infrastructure.cache_store import ServiceGuard
+from app.infrastructure.credentials import CredentialStore
 from app.infrastructure.object_store import ObjectStoreError
 from app.services.extractor import ExtractionError, extract_any
 from app.services.kb import _deserialize, _serialize, from_extracted
@@ -29,12 +30,16 @@ MAX_KB_JSON = 16 * 1024**2
 
 class StudyService:
     def __init__(self, review: ReviewService, settings: Settings | None = None, *,
-                 guard: ServiceGuard | None = None):
+                 guard: ServiceGuard | None = None,
+                 credentials: CredentialStore | None = None,
+                 generator_mode: str = "demo"):
         self.review = review
         self.db = review.db
         self.objects = review.objects
         self.settings = settings
         self.guard = guard
+        self.credentials = credentials
+        self.generator_mode = generator_mode
 
     @staticmethod
     def _public(row):
@@ -137,7 +142,18 @@ class StudyService:
             self.guard.set_kb_bytes(row["object_key"], raw)
         return kb
 
-    def ask(self, kb, question: str, topk: int, scope: str | None):
+    def ask(self, kb, question: str, topk: int, scope: str | None, *, owner: str = ""):
+        active_settings = self.settings
+        demo_mode = self.settings is None
+        if self.credentials is not None:
+            rt = self.credentials.resolve_runtime(
+                owner,
+                generator_mode=self.generator_mode,
+                server_settings=self.settings,
+            )
+            active_settings = rt.settings
+            demo_mode = rt.mode == "demo"
+
         def remember(kb_id: str, record: dict):
             try:
                 with self.db.engine.begin() as conn:
@@ -147,8 +163,8 @@ class StudyService:
             except SQLAlchemyError:
                 logger.warning("Could not persist study history for %s", kb_id)
 
-        return answer_stream(question, kb, topk=topk, scope=scope, settings_override=self.settings,
-                             history_sink=remember, demo=self.settings is None)
+        return answer_stream(question, kb, topk=topk, scope=scope, settings_override=active_settings,
+                             history_sink=remember, demo=demo_mode)
 
     def history(self, owner: str, kb_id: str, limit: int) -> list[dict]:
         self._base(owner, kb_id)

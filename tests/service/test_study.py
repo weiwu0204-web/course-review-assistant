@@ -65,7 +65,7 @@ def test_append_schema_and_owner_history(setup):
     a, _, service, _ = setup
     with service.db.engine.connect() as conn:
         assert conn.scalars(select(schema_revisions.c.version)).all() == [1]
-        assert conn.scalars(select(applied.c.version)).all() == [2]
+        assert 2 in conn.scalars(select(applied.c.version)).all()
     alice, bob = login(a, "alice"), login(a, "bob")
     course = create_course(a, alice)
     material = publish(a, alice, course, pptx("Cache basics"), 0).json()["id"]

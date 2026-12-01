@@ -27,6 +27,18 @@
     </section>
     <div id="workspace" class="stack" hidden>
       <section class="panel">
+        <div class="section-header">
+          <div><h2>模型与个人 API Key</h2><p id="model-status" class="muted"></p></div>
+          <button id="clear-model-key" class="secondary" type="button" hidden>清除个人 Key</button>
+        </div>
+        <form id="model-form" class="row aligned">
+          <label>服务商<select name="provider_id"></select></label>
+          <label id="model-tier-wrap" hidden>档位<select name="tier"></select></label>
+          <label>个人 API Key<input name="api_key" type="password" autocomplete="off" required minlength="8" maxlength="256" placeholder="粘贴你自己的 API Key（密文存储）"></label>
+          <button type="submit">保存 Key</button>
+        </form>
+      </section>
+      <section class="panel">
         <div class="section-header"><div><h2>我的课程</h2><p id="stats" class="muted"></p></div></div>
         <div class="row course-picker">
           <label>当前课程<select id="course"></select></label>
