@@ -83,7 +83,9 @@ def test_module_scripts_use_javascript_mime_and_login_form_disallows_get(tmp_pat
             js = client.get("/assets/workspace.js")
             assert js.status_code == 200
             assert "javascript" in js.headers["content-type"]
+            assert js.headers.get("cache-control") == "no-store"
             html = client.get("/")
             assert 'id="login-form" method="post"' in html.text
+            assert '/assets/workspace.js?v=' in html.text
     finally:
         db.close()

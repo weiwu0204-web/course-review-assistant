@@ -88,7 +88,7 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
             if not length.isdecimal() or int(length) > service.upload_limit + 64 * 1024:
                 return JSONResponse({"detail": "上传大小超限"}, status_code=413)
         response = await call_next(request)
-        if request.url.path.startswith("/api/v1/"):
+        if request.url.path.startswith(("/api/v1/", "/assets/")):
             response.headers["Cache-Control"] = "no-store"
         return response
 
