@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 import logging
+import mimetypes
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -272,5 +273,8 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
         study_svc.credentials = creds_store
     study_routes.register(api, study_svc, current_owner, guard=guard)
     app.include_router(api)
+    # Windows registry often maps .js to text/plain, which browsers reject for ES modules.
+    mimetypes.add_type("text/javascript", ".js")
+    mimetypes.add_type("text/css", ".css")
     app.mount("/assets", StaticFiles(directory=SERVICE_STATIC), name="service-assets")
     return app
