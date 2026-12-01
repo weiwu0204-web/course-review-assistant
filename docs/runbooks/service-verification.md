@@ -5,6 +5,19 @@ verified: 274dde4
 
 # 服务版验收记录
 
+## 004 多账号独立加密托管 API Key（BYOK）
+
+2026-12-01，分支 `feat/004-byok-credentials`（实现提交 `921c9a2`）。
+
+| 验证 | 环境 | 观察 |
+| --- | --- | --- |
+| 全量回归与门禁 | Python 3.13、`ruff`、Node | `ruff check .`、`check_docs`、`workspace.js` 语法检查与前端覆盖率断言全部通过；Python 全量 **324 通过、11 跳过**。 |
+| 密文存储与防移植攻击 | SQLite + `CredentialBox`（AES-256-GCM） | 数据库存储值以 `v1:` 开头且不含明文片段；查询接口只返回服务商与末 4 位掩码；将 Alice 密文直接写入 Bob 记录后访问 `/ask` 触发 AAD 校验失败返回 `503`。 |
+| 异构调用与清除即止损 | `TestClient` + `JobQueue` + `Worker` + 模型替身 | `demo` 模式下配 Key 账号走其服务商配置与补漏单价，未配账号走零成本演示；`byok` 模式下未配账号被 `422` 拦截，排队中途 `DELETE` 清除 Key 后剩余章节立即停止调用并记 `missing_api_key`。 |
+| 增量迁移兼容 | `migrations/v0003.py` | 保留 `schema_revisions=1` 与迁移号 `2`，追加迁移号 `3` 与 `account_credentials` 表，兼容旧镜像回滚读取。 |
+
+在线校验第三方服务商真实余额与主密钥多版本轮换不属本次范围。
+
 ## 003 Redis 热点缓存与滑动窗口限流
 
 2026-11-30，分支 `feat/003-redis-cache-ratelimit`（实现提交 `8e74014`）。
