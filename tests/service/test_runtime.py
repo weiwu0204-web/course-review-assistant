@@ -68,3 +68,22 @@ def test_competing_revisions_publish_exactly_one(tmp_path, monkeypatch, mysql):
         assert sorted((one.result(timeout=10), two.result(timeout=10))) == [2, 409]
     assert len([p for p in store.root.rglob("*") if p.is_file()]) == 2
     db.close()
+
+
+def test_module_scripts_use_javascript_mime_and_login_form_disallows_get(tmp_path):
+    import mimetypes
+
+    mimetypes.add_type("text/plain", ".js")
+    url = f"sqlite:///{(tmp_path / 'state.db').as_posix()}"
+    db = Database(url)
+    db.initialize()
+    store = LocalObjects(tmp_path / "objects")
+    try:
+        with TestClient(create_service_app(ReviewService(db, store))) as client:
+            js = client.get("/assets/workspace.js")
+            assert js.status_code == 200
+            assert "javascript" in js.headers["content-type"]
+            html = client.get("/")
+            assert 'id="login-form" method="post"' in html.text
+    finally:
+        db.close()
