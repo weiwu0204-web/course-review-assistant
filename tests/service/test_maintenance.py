@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 import json
 import os
+import subprocess
 import time
 
 from pptx import Presentation
@@ -12,7 +13,7 @@ from app.courses.service import ReviewService
 from app.generation.queue import JobQueue
 from app.infrastructure import object_store
 from app.infrastructure.database import Database
-from app.infrastructure.object_store import LocalObjects, S3Objects
+from app.infrastructure.object_store import LocalObjects, ObjectStoreError, S3Objects
 from app.study.service import StudyService
 from app.worker.generator import Generated
 from app.worker.runner import Worker
@@ -60,12 +61,28 @@ def test_local_and_paginated_s3_list_objects_consistently(tmp_path):
     assert [(x.key, x.size, x.modified_at) for x in mat_items] == [
         ("materials/m1/r1", 5, 1700000100),
     ]
+    assert [x.key for x in store.list_objects("materials/m")] == ["materials/m1/r1"]
     all_local = store.list_objects()
     assert [x.key for x in all_local] == [
         "knowledge/k1",
         "materials/m1/r1",
         "results/j1/t1",
     ]
+
+    if os.name == "nt":
+        alias_dir = store.root / "materials" / "alias"
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(alias_dir), str(store.root / "results")],
+            check=True, capture_output=True,
+        )
+        try:
+            with pytest.raises(ObjectStoreError):
+                store.list_objects("materials/")
+            with pytest.raises(ObjectStoreError):
+                store.remove("materials/alias/j1/t1")
+            assert (store.root / "results/j1/t1").is_file()
+        finally:
+            os.rmdir(alias_dir)
 
     fake_client = _FakePaginatedS3Client([
         [
@@ -84,14 +101,21 @@ def test_local_and_paginated_s3_list_objects_consistently(tmp_path):
         ],
     ])
     s3_store = S3Objects(fake_client, "ppt-reviews")
-    s3_items = s3_store.list_objects("materials/")
+    s3_items = s3_store.list_objects("materials/m")
     assert [(x.key, x.size, x.modified_at) for x in s3_items] == [
         ("materials/m1/r1", 5, 1700000100),
         ("materials/m2/r2", 12, 1700000500),
     ]
     assert len(fake_client.calls) == 2
-    assert fake_client.calls[0]["Prefix"] == "materials/"
+    assert fake_client.calls[0]["Prefix"] == "materials/m"
     assert fake_client.calls[1]["ContinuationToken"] == "1"
+
+    class _BrokenTokenS3Client:
+        def list_objects_v2(self, **_):
+            return {"Contents": [], "IsTruncated": True}
+
+    with pytest.raises(ObjectStoreError):
+        S3Objects(_BrokenTokenS3Client(), "ppt-reviews").list_objects("materials/")
 
 
 def test_reconcile_protects_referenced_and_recent_deletes_old_orphans_with_limit(
@@ -160,7 +184,13 @@ def test_reconcile_protects_referenced_and_recent_deletes_old_orphans_with_limit
         monkeypatch.setenv("PPT_SERVICE_OBJECT_BACKEND", "local")
         monkeypatch.setenv("PPT_SERVICE_LOCAL_OBJECTS", str(store.root))
 
+        assert service_admin.run(["reconcile-objects", "--grace-seconds", "0", "--delete"]) == 1
+        assert service_admin.run(["reconcile-objects", "--limit", "abc"]) == 1
+
         capsys.readouterr()
+        assert service_admin.run(["reconcile-objects", "--grace-seconds", "3600"]) == 0
+        assert "orphan_bytes=" in capsys.readouterr().out
+
         rc1 = service_admin.run([
             "reconcile-objects", "--grace-seconds", "3600", "--limit", "2", "--delete", "--json",
         ])
@@ -180,7 +210,9 @@ def test_reconcile_protects_referenced_and_recent_deletes_old_orphans_with_limit
 
         assert all(not (store.root / k).exists() for k, _ in old_orphans)
         assert (store.root / recent_key).is_file()
-        assert review.revision(owner, course_id, mat["id"], 1)["bytes"] == len(pptx_v1)
+        v1_row = review.revision(owner, course_id, mat["id"], 1)
+        with store.open(v1_row["object_key"]) as src:
+            assert src.read() == pptx_v1
         assert "# 第一章复习" in review.download(owner, batch["id"])
         assert study.load(owner, kb["id"]).n_pages == 1
     finally:
@@ -232,7 +264,14 @@ def test_reconcile_rejects_uninitialized_db_and_ignores_unmanaged_prefixes(tmp_p
         unmanaged.write_bytes(b"keep-me")
         os.utime(unmanaged, (old_ts, old_ts))
 
-        res = reconcile_objects(ready_db, store, grace_seconds=60, delete=True)
+        # 已完成迁移但与当前桶零引用匹配的异库/新空库，默认必须拒绝物理删除以防配错库误删整桶
+        with pytest.raises(MaintenanceError):
+            reconcile_objects(ready_db, store, grace_seconds=60, delete=True)
+        assert (store.root / "materials/m1/r1").is_file()
+
+        res = reconcile_objects(
+            ready_db, store, grace_seconds=60, delete=True, allow_unreferenced_store=True,
+        )
         assert res["deleted"] == 1
         assert not (store.root / "materials/m1/r1").exists()
         assert unmanaged.is_file()
@@ -309,14 +348,34 @@ def test_inspect_jobs_reports_stalled_and_cli_exit_codes_without_leaking_content
                     "status": "running", "attempts": 2, "claims": 2,
                     "lease_token": "tok_dead", "lease_until": now - 150, "error": None,
                 },
+                {
+                    "id": "job_fail_null".ljust(32, "0"),
+                    "batch_id": b_old["id"], "position": 7, "revision_id": rev_id,
+                    "status": "failed", "attempts": 1, "claims": 1,
+                    "lease_token": None, "lease_until": None, "error": None,
+                },
+                {
+                    "id": "job_fail_empty".ljust(32, "0"),
+                    "batch_id": b_old["id"], "position": 8, "revision_id": rev_id,
+                    "status": "failed", "attempts": 1, "claims": 1,
+                    "lease_token": None, "lease_until": None, "error": "",
+                },
+                {
+                    "id": "job_fail_raw".ljust(32, "0"),
+                    "batch_id": b_old["id"], "position": 9, "revision_id": rev_id,
+                    "status": "failed", "attempts": 1, "claims": 1,
+                    "lease_token": None, "lease_until": None, "error": f"secret:{secret_file}",
+                },
             ])
 
         report = inspect_jobs(db, queued_stale_seconds=600, now=now)
         assert report["stalled"] is True
         assert report["status_counts"] == {
-            "queued": 2, "running": 2, "done": 1, "failed": 2, "cancelled": 0,
+            "queued": 2, "running": 2, "done": 1, "failed": 5, "cancelled": 0,
         }
-        assert report["failed_errors"] == {"lease_exhausted": 1, "missing_api_key": 1}
+        assert report["failed_errors"] == {
+            "lease_exhausted": 1, "missing_api_key": 1, "unknown": 3,
+        }
         assert report["expired_running_count"] == 1
         assert report["expired_running"][0]["job_id"] == "job_run_expired".ljust(32, "0")
         assert report["expired_running"][0]["overdue_seconds"] == 150
@@ -328,6 +387,9 @@ def test_inspect_jobs_reports_stalled_and_cli_exit_codes_without_leaking_content
         monkeypatch.setenv("PPT_SERVICE_OBJECT_BACKEND", "local")
         monkeypatch.setenv("PPT_SERVICE_LOCAL_OBJECTS", str(store.root))
 
+        assert service_admin.run(["inspect-jobs", "--limit", "abc"]) == 1
+        assert service_admin.run(["inspect-jobs", "--limit", "0"]) == 1
+
         capsys.readouterr()
         assert service_admin.run(["inspect-jobs", "--queued-stale-seconds", "600", "--json"]) == 0
         raw_json = capsys.readouterr().out
@@ -337,6 +399,9 @@ def test_inspect_jobs_reports_stalled_and_cli_exit_codes_without_leaking_content
 
         assert service_admin.run(["inspect-jobs", "--queued-stale-seconds", "600", "--fail-on-stalled"]) == 2
         text_out = capsys.readouterr().out
+        assert "lease_exhausted" in text_out
+        assert "job_run_expired".ljust(32, "0") in text_out
+        assert "overdue=150s" in text_out
         assert secret_course not in text_out
         assert secret_file not in text_out
 
