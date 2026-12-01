@@ -1,9 +1,23 @@
 ---
 status: current
-verified: 274dde4
+verified: 61ef260
 ---
 
 # 服务版验收记录
+
+## 005 对象存储孤儿宽限期对账与卡死任务巡检
+
+2026-12-01，分支 `feat/005-storage-reconcile-ops`（实现与异构审查加固提交 `0ba5198` → `61ef260`）。
+
+| 验证 | 环境 | 观察 |
+| --- | --- | --- |
+| 全量回归与门禁 | Python 3.13、`ruff`、Node | `ruff check .`、`check_docs`、模块边界断言与前端覆盖率检查全部通过；Python 全量 **329 通过、11 跳过**。 |
+| 宽限期孤儿对账与安全护栏 | SQLite + `LocalObjects` + 分页假 S3 客户端 | 历史课件 `v1` 实际字节、最新课件 `v2`、知识库与已完成章节结果均被保护；`<= grace_seconds` 亚秒边界在途对象记入 `skipped_recent` 零误删；未初始化空库与**零匹配引用异库**触发 `MaintenanceError` 熔断（退出码 `1`）；Windows `junction` 别名与非法大小写目录被拦截；`S3Objects` 校验 `ContinuationToken` 跨页合并并拦截残缺/循环分页。 |
+| 队列卡死巡检与本地预览实测 | SQLite 合成滞留数据 + 本地 `.service-data` 预览库 | `inspect-jobs` 在单事务只读快照内输出状态分布、白名单错误码汇总、过期 `running` 与超时 `queued` 明细且不含课程/课件或参数明文，参数错误固定返回 `1`、`--fail-on-stalled` 在异常时返回 `2`；本地预览环境实跑 `reconcile-objects`（`scanned=2 referenced=2 orphans=0`）与 `inspect-jobs`（`stalled=False`）正常。 |
+| 跨厂商异构代码盲审 | OpenAI Codex（`gpt-6.2-sol`，`max`） | 完成两轮独立盲审与复核（Session `01a23174-246b-7412-9918-c7be797aa822`），抓出的非目录前缀匹配、零引用异库保护、错误码覆盖少计、退出码隔离与亚秒边界等缺陷均已通过 TDD 红绿提交闭环清零。 |
+| 零迁移回滚兼容 | 无表结构变更 | 仅扩展基础设施层与 `scripts/service_admin.py`，切回 `004` 代码版本无需任何数据回退操作。 |
+
+百万级对象桶的增量清单扫描与外部定时告警通道对接不属本次范围。
 
 ## 004 多账号独立加密托管 API Key（BYOK）
 
