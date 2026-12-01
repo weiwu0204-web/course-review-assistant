@@ -283,28 +283,31 @@ def test_inspect_jobs_reports_stalled_and_cli_exit_codes_without_leaking_content
                     "id": "job_done_01".ljust(32, "0"),
                     "batch_id": b_old["id"], "position": 2, "revision_id": rev_id,
                     "status": "done", "attempts": 1, "claims": 1,
+                    "lease_token": None, "lease_until": None, "error": None,
                 },
                 {
                     "id": "job_fail_lease".ljust(32, "0"),
                     "batch_id": b_old["id"], "position": 3, "revision_id": rev_id,
-                    "status": "failed", "attempts": 3, "claims": 3, "error": "lease_exhausted",
+                    "status": "failed", "attempts": 3, "claims": 3,
+                    "lease_token": None, "lease_until": None, "error": "lease_exhausted",
                 },
                 {
                     "id": "job_fail_key".ljust(32, "0"),
                     "batch_id": b_old["id"], "position": 4, "revision_id": rev_id,
-                    "status": "failed", "attempts": 1, "claims": 1, "error": "missing_api_key",
+                    "status": "failed", "attempts": 1, "claims": 1,
+                    "lease_token": None, "lease_until": None, "error": "missing_api_key",
                 },
                 {
                     "id": "job_run_active".ljust(32, "0"),
                     "batch_id": b_old["id"], "position": 5, "revision_id": rev_id,
                     "status": "running", "attempts": 1, "claims": 1,
-                    "lease_token": "tok_ok", "lease_until": now + 45,
+                    "lease_token": "tok_ok", "lease_until": now + 45, "error": None,
                 },
                 {
                     "id": "job_run_expired".ljust(32, "0"),
                     "batch_id": b_old["id"], "position": 6, "revision_id": rev_id,
                     "status": "running", "attempts": 2, "claims": 2,
-                    "lease_token": "tok_dead", "lease_until": now - 150,
+                    "lease_token": "tok_dead", "lease_until": now - 150, "error": None,
                 },
             ])
 
