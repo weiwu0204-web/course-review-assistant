@@ -26,6 +26,7 @@ def test_search_context_preserves_prefix_rescues_continuation_and_blocks_freerid
     assert hasattr(BM25Index, "search_context")
 
     assert retriever.is_continuation_slide(Chunk("a::2", "a", 2, "同步总线时序参数（续表）", "同步总线时序参数（续表）\n数据"))
+    assert retriever.is_continuation_slide(Chunk("a::21", "a", 21, "安全性检查矩阵推演（接上页）", "安全性检查矩阵推演（接上页）\n数据"))
     assert retriever.is_continuation_slide(
         Chunk(
             "a::3", "a", 3, "",
@@ -34,6 +35,12 @@ def test_search_context_preserves_prefix_rescues_continuation_and_blocks_freerid
     )
     assert not retriever.is_continuation_slide(Chunk("a::4", "a", 4, "第五节 连续内存分配方式", "第五节 连续内存分配方式\n正文"))
     assert not retriever.is_continuation_slide(Chunk("a::5", "a", 5, "后续优化方向总结", "后续优化方向总结\n正文"))
+    assert not retriever.is_continuation_slide(
+        Chunk("a::6", "a", 6, "排版练习 自动生成 续表", "排版练习 自动生成 续表\n正文")
+    )
+    assert not retriever.is_continuation_slide(
+        Chunk("a::7", "a", 7, "", ("甲" * 77) + "（续）标记使用规范说明\n正文")
+    )
 
     # 1) 标题高分 p + 弱词面细节页 p+1 救援，且前 4 名顺序纹丝不动
     chunks = [
@@ -83,6 +90,37 @@ def test_search_context_preserves_prefix_rescues_continuation_and_blocks_freerid
     ]
     dup_idx = BM25Index(dup_chunks, extra_terms=set())
     assert [h.chunk.page for h in dup_idx.search_context("拥塞控制 慢开始 拥塞避免", topk=5)] == [1]
+
+    # 4) 满榜时零分显式续页替换极弱第 5 席，以及两类候选同时过线时按效用 util 择优（A2 胜过 B1）
+    tie_chunks = [
+        Chunk("a.pptx::1", "a.pptx", 1, "A1", "甲"),
+        Chunk("a.pptx::2", "a.pptx", 2, "A2", "甲"),
+        Chunk("a.pptx::4", "a.pptx", 4, "A4", "甲"),
+        Chunk("a.pptx::5", "a.pptx", 5, "A5", "甲"),
+        Chunk("a.pptx::7", "a.pptx", 7, "A7", "甲"),
+        Chunk("a.pptx::9", "a.pptx", 9, "A9", "甲"),
+        Chunk("b.pptx::1", "b.pptx", 1, "B1", "甲"),
+    ]
+    tie_idx = BM25Index(tie_chunks, extra_terms=set())
+    fixed_scores = {0: 12.0, 1: 6.9, 2: 11.0, 3: 7.0, 4: 10.0, 5: 9.0, 6: 6.5}
+    tie_idx._raw_scores = lambda _q: dict(fixed_scores)  # type: ignore[method-assign]
+    won = tie_idx.search_context("任意", topk=5)
+    assert won[4].chunk.key == "a.pptx::2"
+
+    # 满榜零分显式续页替换弱末席（父页 12 分 -> 0.15*12=1.8 > 末席 1.2）
+    cont_full_chunks = [
+        Chunk("c.pptx::1", "c.pptx", 1, "C1", "甲"),
+        Chunk("c.pptx::2", "c.pptx", 2, "参数表（续表）", "参数表（续表）\n纯数值"),
+        Chunk("d1.pptx::1", "d1.pptx", 1, "D1", "甲"),
+        Chunk("d2.pptx::1", "d2.pptx", 1, "D2", "甲"),
+        Chunk("d3.pptx::1", "d3.pptx", 1, "D3", "甲"),
+        Chunk("d4.pptx::1", "d4.pptx", 1, "D4", "甲"),
+    ]
+    cf_idx = BM25Index(cont_full_chunks, extra_terms=set())
+    cf_idx._raw_scores = lambda _q: {0: 12.0, 2: 8.0, 3: 6.0, 4: 4.0, 5: 1.2}  # type: ignore[method-assign]
+    cf_hits = cf_idx.search_context("任意", topk=5)
+    assert cf_hits[4].chunk.key == "c.pptx::2"
+    assert cf_hits[4].score == 0.0
 
 
 def test_search_context_breaks_single_file_monopoly_respects_scope_and_keeps_verifier_pure(monkeypatch):
@@ -181,9 +219,26 @@ def test_search_context_breaks_single_file_monopoly_respects_scope_and_keeps_ver
     assert "tcp.pptx 第 4 页" in delta_text
 
 
-def test_eval_retrieval_rerank_reports_four_arm_ablation_without_rank1_regression(capsys):
-    """AC-5: 四臂消融评测脚本零 API 调用可复现运行，Full Rerank 提升 Recall@5 且 Hit@1 零退化。"""
+def test_eval_retrieval_rerank_reports_four_arm_ablation_without_rank1_regression(tmp_path, capsys):
+    """AC-5: 四臂消融评测脚本零 API 调用可复现运行，题组纯度达标且外部异常输入安全拦截。"""
     import scripts.eval_retrieval_rerank as eval_rerank
+
+    decks, queries = eval_rerank.builtin_benchmark()
+    built_chunks = retriever.build_chunks(decks)
+    built_idx = BM25Index(built_chunks)
+
+    # 校验 split_zero_cont 的续页真正是 0 分，且 standalone_guard 至少含 2 道唯一金页恰在第 5 名末席的硬核防退化题
+    rank5_standalone = 0
+    for q in queries:
+        raw = built_idx._raw_scores(q.question)
+        by_key = {built_chunks[i].key: s for i, s in raw.items()}
+        if q.category == "split_zero_cont":
+            assert by_key.get(q.gold_keys[1], 0.0) == 0.0, f"{q.qid} 续页并非真正 0 分"
+        if q.category == "standalone_guard":
+            base_keys = [h.chunk.key for h in built_idx.search(q.question, topk=5)]
+            if len(base_keys) == 5 and base_keys[4] == q.gold_keys[0]:
+                rank5_standalone += 1
+    assert rank5_standalone >= 2
 
     report = eval_rerank.evaluate_builtin()
     assert report["total_queries"] >= 30
@@ -197,13 +252,23 @@ def test_eval_retrieval_rerank_reports_four_arm_ablation_without_rank1_regressio
 
     assert full["hit_at_1"] == base["hit_at_1"]
     assert neigh["hit_at_1"] == base["hit_at_1"]
-    assert full["anchor_recall_at_5"] > base["anchor_recall_at_5"]
-    assert full["anchor_recall_at_5"] >= neigh["anchor_recall_at_5"]
+    assert full["anchor_recall_at_5"] > neigh["anchor_recall_at_5"] > base["anchor_recall_at_5"]
+    assert full["degraded_queries"] == 0
     assert full["standalone_degraded"] == 0
-    assert naive["hit_at_1"] < base["hit_at_1"] or naive["standalone_degraded"] > 0
+    assert naive["hit_at_1"] < base["hit_at_1"] and naive["standalone_degraded"] > 0
     assert full["p95_ms"] < 50.0
 
     capsys.readouterr()
+    assert eval_rerank.run(["--bad-arg", "SECRET_ARG_VAL"]) == 1
+    assert "SECRET_ARG_VAL" not in capsys.readouterr().err
+
+    bad_q = tmp_path / "bad_q.json"
+    bad_q.write_text(json.dumps([{"id": "1", "question": "q", "gold_keys": "str::1"}]), encoding="utf-8")
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    assert eval_rerank.run(["--corpus-dir", str(corpus), "--questions", str(bad_q)]) == 1
+    capsys.readouterr()
+
     assert eval_rerank.run(["--json"]) == 0
     parsed = json.loads(capsys.readouterr().out)
     assert parsed["arms"]["full_rerank"]["anchor_recall_at_5"] == full["anchor_recall_at_5"]
