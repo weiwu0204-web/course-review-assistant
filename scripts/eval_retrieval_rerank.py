@@ -1,4 +1,4 @@
-"""知识库检索同课件相邻页窗口重排四臂消融评测脚本（零付费 API 调用）。
+"""知识库检索同课件相邻页窗口重排四臂消融评测脚本（固定 Top-5 深度，零付费 API 调用）。
 
 用法：
     python -m scripts.eval_retrieval_rerank
@@ -20,6 +20,22 @@ from app.models import ExtractionResult, SlideContent
 from app.services.extractor import SUPPORTED_EXTENSIONS, extract_any
 from app.services.retriever import BM25Index, Chunk, Hit, build_chunks
 
+EVAL_TOPK = 5
+
+
+class _EvalParserError(Exception):
+    pass
+
+
+class _EvalArgumentParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
+    def error(self, message: str) -> None:
+        self.print_usage(sys.stderr)
+        raise _EvalParserError("invalid CLI arguments")
+
 
 @dataclass(frozen=True, slots=True)
 class EvalQuery:
@@ -39,7 +55,7 @@ def _deck(filename: str, slides: list[tuple[int, str]]) -> ExtractionResult:
 
 
 def builtin_benchmark() -> tuple[list[ExtractionResult], list[EvalQuery]]:
-    """构造覆盖 4 门计算机专业课、8 份课件与 5 类正反对抗题组的公开合成评测基准（32 题）。"""
+    """构造覆盖 4 门计算机专业课、9 份课件与 5 类正反对抗题组的公开合成评测基准（32 题）。"""
     decks = [
         _deck("net_tcp.pptx", [
             (1, "TCP 可靠传输与流量控制导论\n滑动窗口 接收窗口 字节流确认 流量控制概述"),
@@ -55,8 +71,8 @@ def builtin_benchmark() -> tuple[list[ExtractionResult], list[EvalQuery]]:
             (1, "域间路由 BGP 协议概述\n自治系统 AS 边界网关协议 路径向量 eBGP iBGP 拓扑"),
             (2, "BGP 路由属性选路优先级\nBGP 选路 路由属性 Local_Pref AS_PATH MED 决策总则"),
             (3, "十一步选路顺位细则\n选路 权重最高优先 本地优先级 最短自治系统路径 起源类型 IGP"),
-            (4, "BGP 报文类型与状态机\nOPEN UPDATE KEEPALIVE NOTIFICATION 邻居建立"),
-            (5, "报文首部字段定义（续表）\n报文首部字段定义（续表）\n16字节全1标记 2字节长度 1字节类型编码"),
+            (4, "BGP 邻居建立与状态迁移\nBGP OPEN UPDATE KEEPALIVE NOTIFICATION 邻居状态机"),
+            (5, "首部长度字段定义（续表）\n首部长度字段定义（续表）\n16字节全1标记 2字节总长 1字节编码"),
             (6, "网络拥塞协同与网关策略\nTCP 拥塞控制 慢开始 拥塞避免 队列管理 RED 早期随机检测"),
             (7, "拥塞避免与网关丢包反馈\nTCP 拥塞控制 快重传 快恢复 路由缓冲 吞吐率分析"),
         ]),
@@ -64,18 +80,18 @@ def builtin_benchmark() -> tuple[list[ExtractionResult], list[EvalQuery]]:
             (1, "虚拟内存与请求分页概述\n局部性原理 缺页异常 按需调页 虚拟地址空间 页框分配"),
             (2, "多级页表与快表 TLB 地址变换\n多级页表 快表 TLB 虚拟地址 物理页框 地址变换 总流程"),
             (3, "TLB 缺失硬件/软件处理步骤\n地址变换 查页表基址寄存器 PTBR 写回快表 权限位校验"),
-            (4, "有效访问时间 EAT 计算（续）\n有效访问时间 EAT 计算（续）\nEAT = 命中率*(t_tlb+t_m) + 缺失率*(t_tlb+2*t_m)"),
+            (4, "有效访问时间 EAT 公式（续）\n有效访问时间 EAT 公式（续）\nEAT = a*(t_c+t_m) + (1-a)*(t_c+2*t_m)"),
             (5, "页面置换算法：Belady 异常与 LRU\nFIFO 先进先出 Belady异常 栈式算法 LRU 最近最少使用"),
             (6, "LRU 硬件近似与时钟算法案例\nBelady异常 栈式算法 LRU 最近最少使用 访问位 练习说明"),
             (7, "第六节 连续内存分配与伙伴系统\n第六节 连续内存分配与伙伴系统\n固定分区 动态分区 外部碎片 2的幂次"),
-            (9, "跨空页缺页中断现场恢复\n保存通用寄存器 压入错误码 调入磁盘块 修改页表有效位 重取指令"),
+            (9, "跨空页缺页中断现场恢复\n保存通用寄存器 压入错误码 调入磁盘块 修改有效位 重取指令"),
         ]),
         _deck("os_sync.pptx", [
             (1, "进程同步与临界区互斥准则\n空闲让进 忙则等待 有限等待 让权等待 原子操作"),
             (2, "管程 Monitor 条件变量语义\n管程 Monitor 条件变量 wait signal Hoare Mesa 语义区别"),
             (3, "Hoare 与 Mesa 唤醒调度细节\n唤醒 Mesa 用 while 循环重检条件 防止广播抢占失配"),
             (4, "死锁四个必要条件与银行家算法\n互斥 占有且等待 不可抢占 循环等待 安全序列 银行家算法"),
-            (5, "安全性检查矩阵推演（接上页）\n安全性检查矩阵推演（接上页）\nWork=Available；查找 Need<=Work 行并累加 Allocation"),
+            (5, "安全性矩阵推演（接上页）\n安全性矩阵推演（接上页）\nWork=Available；查找 Need<=Work 行并累加 Allocation"),
             (6, "页表映射与进程地址隔离补充\n多级页表 快表 TLB 地址变换 进程切换 CR3 刷新"),
             (7, "TLB 地址空间标识 ASID\n多级页表 快表 TLB 虚拟地址 避免全表冲刷 开销分析"),
         ]),
@@ -95,8 +111,8 @@ def builtin_benchmark() -> tuple[list[ExtractionResult], list[EvalQuery]]:
             (2, "DMA 与通道控制对比参考\nDMA 直接存储器访问 传送过程 接口组成 外设吞吐概述"),
             (3, "DMA 控制器寄存器连接参考\nDMA 直接存储器访问 周期挪用 主存总线仲裁 示意"),
             (4, "外围接口地址编址参考\n直接存储器访问 接口组成 统一编址 独立编址 比较"),
-            (5, "同步总线定时与控制时序\n同步总线定时 公共时钟 控制信号 读写时序 总线协议"),
-            (6, "关键时序参数指标（续表）\n关键时序参数指标（续表）\nT1 地址稳定 15ns；T2 数据建立 30ns；T3 保持 10ns"),
+            (5, "同步总线定时与控制协议\n同步总线定时 公共时钟 控制信号 读写协议 总线握手"),
+            (6, "关键电平宽度指标（续表）\n关键电平宽度指标（续表）\nT1 门限 15ns；T2 建立 30ns；T3 撤除 10ns"),
             (7, "前置硬背景：磁表面记录编码\nNRZ 归零制 曼彻斯特编码 调频制 自同步能力"),
             (8, "磁盘阵列 RAID 校验概述\n磁盘阵列 RAID 条带化 奇偶校验 独立磁盘冗余概述"),
         ]),
@@ -116,23 +132,20 @@ def builtin_benchmark() -> tuple[list[ExtractionResult], list[EvalQuery]]:
             (2, "Raft 共识算法领导者选举\nRaft 领导者选举 任期 Term 心跳超时 随机选举定时器 主干流程"),
             (3, "选举安全性投票限制条件\n任期 候选人日志至少与大多数节点一样新 比较最后条目索引"),
             (4, "日志复制与提交安全性准则\nRaft 日志复制 提交准则 当前任期多数派确认 间接提交旧任期条目"),
-            (5, "异常脑裂分区场景推演（续图）\n异常脑裂分区场景推演（续图）\nS1 旧领导者被隔离后写入未提交，S2 新任期覆盖冲突尾部"),
+            (5, "异常脑裂分区推演细节\nS1 旧节点被隔离后写入未落盘，S2 高编号覆盖冲突尾部"),
             (6, "分布式快照安装 InstallSnapshot\n日志压缩 快照分块传输 截断历史前缀 落后节点追赶"),
             (7, "成员变更单节点过渡与联合共识\n配置冷热切换 防止双多数派脑裂 单步增删节点"),
             (8, "无标记纯图表续页补充\n吞吐拐点出现在 64 并发线程，99 分位尾延迟由 4ms 升至 19ms"),
         ]),
+        _deck("ref_glossary.pptx", [
+            (1, "网络与系统术语速查一\nTCP 拥塞控制 慢开始 拥塞避免 BGP 选路 路由属性 Local_Pref"),
+            (2, "网络与系统术语速查二\n多级页表 快表 TLB 虚拟地址 管程 Monitor 条件变量 Hoare"),
+            (3, "体系与存储术语速查三\nCRUSH 伪随机分布 权重层级 Raft 领导者选举 任期 心跳超时"),
+            (4, "体系与存储术语速查四\nBGP 选路 AS_PATH MED 管程 Monitor wait signal 概述"),
+            (5, "体系与存储术语速查五\nCRUSH 伪随机分布 故障域选择 Raft 领导者选举 随机选举定时器"),
+            (6, "磁盘编码与总线术语速查\n同步总线定时 公共时钟 控制信号 分布式快照安装 日志压缩"),
+        ]),
     ]
-
-    # 额外补齐跨课件轻度竞争项，使 split_weak 的细节页在纯单页 BM25 下稳定落在第 6~8 名
-    extra_distractors = _deck("ref_glossary.pptx", [
-        (1, "网络与系统术语速查一\nTCP 拥塞控制 慢开始 拥塞避免 BGP 选路 路由属性 Local_Pref"),
-        (2, "网络与系统术语速查二\n多级页表 快表 TLB 虚拟地址 管程 Monitor 条件变量 Hoare"),
-        (3, "体系与存储术语速查三\nCRUSH 伪随机分布 权重层级 Raft 领导者选举 任期 心跳超时"),
-        (4, "体系与存储术语速查四\nBGP 选路 AS_PATH MED 管程 Monitor wait signal 概述"),
-        (5, "体系与存储术语速查五\nCRUSH 伪随机分布 故障域选择 Raft 领导者选举 随机选举定时器"),
-        (6, "磁盘编码与总线术语速查\n同步总线定时 公共时钟 控制信号 分布式快照安装 日志压缩"),
-    ])
-    decks.append(extra_distractors)
 
     queries: list[EvalQuery] = [
         # 1) split_weak (8 题)：标题页 p 高分，后页 p+1 含少量词面分但被跨课件概览挤出 Top-5
@@ -143,14 +156,14 @@ def builtin_benchmark() -> tuple[list[ExtractionResult], list[EvalQuery]]:
         EvalQuery("q05", "split_weak", "DMA 直接存储器访问 传送过程 周期挪用 接口组成", ("arch_cpu.pptx::6", "arch_cpu.pptx::7")),
         EvalQuery("q06", "split_weak", "CRUSH 伪随机分布 权重层级 故障域选择", ("store_crush.pptx::6", "store_crush.pptx::7")),
         EvalQuery("q07", "split_weak", "Raft 领导者选举 任期 心跳超时 随机选举定时器", ("store_raft.pptx::2", "store_raft.pptx::3")),
-        EvalQuery("q08", "split_weak", "DMA 直接存储器访问 传送过程 周期挪用", ("arch_cpu.pptx::6", "arch_cpu.pptx::7"), scope=None),
+        EvalQuery("q08", "split_weak", "DMA 直接存储器访问 传送过程 周期挪用", ("arch_cpu.pptx::6", "arch_cpu.pptx::7")),
 
-        # 2) split_zero_cont (6 题)：标题页 p 高分，紧邻显式续表/续图页 p+1 词面 0 分
+        # 2) split_zero_cont (6 题)：标题页 p 高分，紧邻显式续页 p+1 严格词面 0 分
         EvalQuery("q09", "split_zero_cont", "快重传 三次重复确认 冗余 ACK 快恢复", ("net_tcp.pptx::4", "net_tcp.pptx::5")),
-        EvalQuery("q10", "split_zero_cont", "BGP OPEN UPDATE KEEPALIVE 报文类型状态机", ("net_bgp.pptx::4", "net_bgp.pptx::5")),
+        EvalQuery("q10", "split_zero_cont", "BGP OPEN UPDATE KEEPALIVE 邻居状态机", ("net_bgp.pptx::4", "net_bgp.pptx::5")),
         EvalQuery("q11", "split_zero_cont", "TLB 缺失 查页表基址寄存器 PTBR 权限位校验", ("os_vm.pptx::3", "os_vm.pptx::4")),
         EvalQuery("q12", "split_zero_cont", "死锁四个必要条件 循环等待 银行家算法", ("os_sync.pptx::4", "os_sync.pptx::5")),
-        EvalQuery("q13", "split_zero_cont", "同步总线定时 公共时钟 控制信号 读写时序", ("arch_io.pptx::5", "arch_io.pptx::6")),
+        EvalQuery("q13", "split_zero_cont", "同步总线定时 公共时钟 控制信号 读写协议", ("arch_io.pptx::5", "arch_io.pptx::6")),
         EvalQuery("q14", "split_zero_cont", "BlueStore 绕过本地文件系统 RocksDB 元数据 WAL", ("store_crush.pptx::8", "store_crush.pptx::9")),
 
         # 3) monopoly_cross (4 题)：单一课件连续概览页占满前 5，挤掉另一课件高相关页
@@ -159,7 +172,7 @@ def builtin_benchmark() -> tuple[list[ExtractionResult], list[EvalQuery]]:
         EvalQuery("q17", "monopoly_cross", "分布式对象存储 OSD 归置组", ("store_crush.pptx::1", "store_raft.pptx::1")),
         EvalQuery("q18", "monopoly_cross", "分布式对象存储 OSD 归置组 PG", ("store_crush.pptx::1", "store_raft.pptx::1")),
 
-        # 4) standalone_guard (10 题)：单页独立考点（检验双向平滑翻转首位 & 噪音邻页误伤末席）
+        # 4) standalone_guard (10 题)：单页独立考点（含首位翻转测试 + 唯一金页恰卡在第 5 名末席的硬核防误替测试 q27/q28）
         EvalQuery("q19", "standalone_guard", "SYN 同步报文 初始序号 半连接队列", ("net_tcp.pptx::6",)),
         EvalQuery("q20", "standalone_guard", "Belady异常 栈式算法 LRU 最近最少使用", ("os_vm.pptx::5",)),
         EvalQuery("q21", "standalone_guard", "UDP 首部 8字节 无拥塞控制 实时音视频", ("net_tcp.pptx::8",)),
@@ -168,8 +181,8 @@ def builtin_benchmark() -> tuple[list[ExtractionResult], list[EvalQuery]]:
         EvalQuery("q24", "standalone_guard", "空闲让进 忙则等待 有限等待 让权等待", ("os_sync.pptx::1",)),
         EvalQuery("q25", "standalone_guard", "局部性原理 缺页异常 按需调页 页框分配", ("os_vm.pptx::1",)),
         EvalQuery("q26", "standalone_guard", "成员变更 防止双多数派脑裂 单步增删节点", ("store_raft.pptx::7",)),
-        EvalQuery("q27", "standalone_guard", "分布式快照安装 日志压缩 快照分块传输", ("store_raft.pptx::6",)),
-        EvalQuery("q28", "standalone_guard", "滑动窗口 接收窗口 字节流确认 流量控制概述", ("net_tcp.pptx::1",)),
+        EvalQuery("q27", "standalone_guard", "CRUSH 伪随机分布 权重层级 故障域选择 InstallSnapshot", ("store_raft.pptx::6",)),
+        EvalQuery("q28", "standalone_guard", "BGP 路由属性 Local_Pref AS_PATH MED 选路 边界网关 吞吐", ("net_bgp.pptx::7",)),
 
         # 5) boundary_honest (4 题)：理论物理边界（答案在 p-1、跨空页 p+2 或无续接标记零分后页）
         EvalQuery("q29", "boundary_honest", "磁盘阵列 RAID 条带化 奇偶校验", ("arch_io.pptx::7", "arch_io.pptx::8")),
@@ -180,7 +193,7 @@ def builtin_benchmark() -> tuple[list[ExtractionResult], list[EvalQuery]]:
     return decks, queries
 
 
-def _naive_bidirectional_search(index: BM25Index, query: str, topk: int = 5, scope: str | None = None) -> list[Hit]:
+def _naive_bidirectional_search(index: BM25Index, query: str, scope: str | None = None) -> list[Hit]:
     """反面对照臂：无前缀保护的全榜双向线性邻页加权（复现首位翻转与零分邻页白嫖退化）。"""
     raw = index._raw_scores(query)
     if not raw:
@@ -196,11 +209,11 @@ def _naive_bidirectional_search(index: BM25Index, query: str, topk: int = 5, sco
         if score > 0.0:
             combined[idx] = score
     ranked = sorted(combined.items(), key=lambda kv: (-kv[1], kv[0]))
-    if scope:
+    if scope is not None:
         ranked = [(i, s) for i, s in ranked if index.chunks[i].file == scope]
     return [
         Hit(chunk=index.chunks[i], score=round(s, 4), rank=r)
-        for r, (i, s) in enumerate(ranked[:topk], start=1)
+        for r, (i, s) in enumerate(ranked[:EVAL_TOPK], start=1)
     ]
 
 
@@ -212,19 +225,21 @@ def _percentile(values: list[float], pct: float) -> float:
     return ordered[pos]
 
 
-def evaluate_corpus(chunks: list[Chunk], queries: list[EvalQuery], *, topk: int = 5) -> dict:
+def evaluate_corpus(chunks: list[Chunk], queries: list[EvalQuery]) -> dict:
+    if not queries:
+        raise ValueError("queries must not be empty")
     t0 = time.perf_counter()
     index = BM25Index(chunks)
     build_ms = round((time.perf_counter() - t0) * 1000, 2)
 
     strategies = {
-        "baseline": lambda q, sc: index.search(q, topk=topk, scope=sc),
-        "naive_bidirectional": lambda q, sc: _naive_bidirectional_search(index, q, topk=topk, scope=sc),
-        "neighbor_only": lambda q, sc: index.search_context(q, topk=topk, scope=sc, enable_cross_file=False),
-        "full_rerank": lambda q, sc: index.search_context(q, topk=topk, scope=sc, enable_cross_file=True),
+        "baseline": lambda q, sc: index.search(q, topk=EVAL_TOPK, scope=sc),
+        "naive_bidirectional": lambda q, sc: _naive_bidirectional_search(index, q, scope=sc),
+        "neighbor_only": lambda q, sc: index.search_context(q, topk=EVAL_TOPK, scope=sc, enable_cross_file=False),
+        "full_rerank": lambda q, sc: index.search_context(q, topk=EVAL_TOPK, scope=sc, enable_cross_file=True),
     }
 
-    per_query_base: dict[str, tuple[float, bool]] = {}
+    per_index_base: list[tuple[float, bool]] = []
     arm_reports: dict[str, dict] = {}
 
     for arm_name, fn in strategies.items():
@@ -239,7 +254,9 @@ def evaluate_corpus(chunks: list[Chunk], queries: list[EvalQuery], *, topk: int 
         standalone_degraded = 0
         by_category: dict[str, list[float]] = {}
 
-        for item in queries:
+        for idx_q, item in enumerate(queries):
+            if not item.gold_keys:
+                raise ValueError("gold_keys must not be empty")
             s0 = time.perf_counter()
             hits = fn(item.question, item.scope)
             latencies_ms.append((time.perf_counter() - s0) * 1000)
@@ -266,9 +283,9 @@ def evaluate_corpus(chunks: list[Chunk], queries: list[EvalQuery], *, topk: int 
             by_category.setdefault(item.category, []).append(rec)
 
             if arm_name == "baseline":
-                per_query_base[item.qid] = (rec, h1)
+                per_index_base.append((rec, h1))
             else:
-                base_rec, base_h1 = per_query_base[item.qid]
+                base_rec, base_h1 = per_index_base[idx_q]
                 if rec > base_rec + 1e-9:
                     gained += 1
                 elif rec < base_rec - 1e-9:
@@ -296,6 +313,7 @@ def evaluate_corpus(chunks: list[Chunk], queries: list[EvalQuery], *, topk: int 
     return {
         "n_chunks": len(chunks),
         "total_queries": len(queries),
+        "topk": EVAL_TOPK,
         "index_build_ms": build_ms,
         "arms": arm_reports,
     }
@@ -303,27 +321,43 @@ def evaluate_corpus(chunks: list[Chunk], queries: list[EvalQuery], *, topk: int 
 
 def evaluate_builtin() -> dict:
     decks, queries = builtin_benchmark()
-    return evaluate_corpus(build_chunks(decks), queries, topk=5)
+    return evaluate_corpus(build_chunks(decks), queries)
 
 
 def _load_external(corpus_dir: Path, questions_path: Path) -> tuple[list[Chunk], list[EvalQuery]]:
+    if not corpus_dir.is_dir() or not questions_path.is_file():
+        raise ValueError("外部目录或题集文件不存在")
+    raw_items = json.loads(questions_path.read_text(encoding="utf-8"))
+    if not isinstance(raw_items, list) or not raw_items:
+        raise ValueError("外部题集必须为非空 JSON 数组")
+    queries: list[EvalQuery] = []
+    for it in raw_items:
+        if not isinstance(it, dict):
+            raise ValueError("题集条目必须为 JSON 对象")
+        raw_gold = it.get("gold_keys")
+        if not isinstance(raw_gold, list) or not raw_gold or not all(
+            isinstance(k, str) and "::" in k for k in raw_gold
+        ):
+            raise ValueError("gold_keys 必须为非空字符串数组（格式 file::page）")
+        question = it.get("question")
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError("question 必须为非空字符串")
+        scope = it.get("scope")
+        if scope is not None and not isinstance(scope, str):
+            raise ValueError("scope 必须为字符串或 null")
+        queries.append(
+            EvalQuery(
+                qid=str(it.get("id") or len(queries) + 1),
+                category=str(it.get("category") or it.get("type") or "custom"),
+                question=question.strip(),
+                gold_keys=tuple(raw_gold),
+                scope=scope,
+            )
+        )
     paths = sorted(p for p in corpus_dir.iterdir() if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS)
     if not paths:
         raise ValueError("指定课件目录中未找到可提取的 .pptx/.pdf 文件")
     results = [extract_any(p) for p in paths]
-    raw_items = json.loads(questions_path.read_text(encoding="utf-8"))
-    queries = [
-        EvalQuery(
-            qid=str(it["id"]),
-            category=str(it.get("category") or it.get("type") or "custom"),
-            question=str(it["question"]),
-            gold_keys=tuple(it["gold_keys"]),
-            scope=it.get("scope"),
-        )
-        for it in raw_items
-    ]
-    if not queries:
-        raise ValueError("外部题集为空")
     return build_chunks(results), queries
 
 
@@ -352,12 +386,17 @@ def _format_markdown(report: dict) -> str:
 
 
 def run(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = _EvalArgumentParser(description=__doc__)
     parser.add_argument("--corpus-dir", type=Path, default=None)
     parser.add_argument("--questions", type=Path, default=None)
-    parser.add_argument("--topk", type=int, default=5)
     parser.add_argument("--json", action="store_true", dest="as_json")
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except _EvalParserError:
+        print("Error: 命令行参数无效", file=sys.stderr)
+        return 1
+    except SystemExit as exc:
+        return 0 if exc.code in (None, 0) else 1
 
     if (args.corpus_dir is None) ^ (args.questions is None):
         print("Error: --corpus-dir 与 --questions 必须同时指定", file=sys.stderr)
@@ -365,11 +404,11 @@ def run(argv: list[str] | None = None) -> int:
     try:
         if args.corpus_dir is not None and args.questions is not None:
             chunks, queries = _load_external(args.corpus_dir, args.questions)
-            report = evaluate_corpus(chunks, queries, topk=args.topk)
+            report = evaluate_corpus(chunks, queries)
         else:
             decks, queries = builtin_benchmark()
-            report = evaluate_corpus(build_chunks(decks), queries, topk=args.topk)
-    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+            report = evaluate_corpus(build_chunks(decks), queries)
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
         print(f"Error: 评测输入无效 ({type(exc).__name__})", file=sys.stderr)
         return 1
 

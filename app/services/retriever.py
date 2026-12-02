@@ -78,8 +78,8 @@ _CONT_EXACT_RE = re.compile(
     re.IGNORECASE,
 )
 _CONT_SUFFIX_RE = re.compile(
-    r"(?:[（(]\s*(?:续\d*|续页|续表|续图|continued|cont\.?)\s*[)）]"
-    r"|[-—:：·\s]+(?:续页|续表|续图|接上页|承上页))$",
+    r"(?:[（(]\s*(?:续\d*|续页|续表|续图|接上页|承上页|continued|cont\.?)\s*[)）]"
+    r"|\s*[-—:：·]\s*(?:续页|续表|续图|接上页|承上页))$",
     re.IGNORECASE,
 )
 
@@ -174,13 +174,13 @@ def _guess_title(text: str) -> str:
 
 
 def is_continuation_slide(chunk: Chunk) -> bool:
-    """识别显式续接页标题（如 `（续）`、`续表`、`接上页`、`continued`）。
+    """识别显式续接页标题（如 `（续）`、`（接上页）`、`续表`、`continued`）。
 
-    若 `chunk.title` 因首行超过 40 字被置空，回退检查正文首行前 80 字，
-    同时严格要求独立短词或尾缀括号/分隔符形态，避免将“连续分配”“后续工作”误判为续页。
+    若 `chunk.title` 因首行超过 40 字被置空，回退检查正文完整首行（不超过 80 字，不做截断以免伪造行尾），
+    同时严格要求独立短词或括号/破折号尾缀形态，避免将“连续分配”“自动生成 续表”误判为续页。
     """
-    head = (chunk.title or chunk.text.lstrip().split("\n", 1)[0]).strip()[:80]
-    if not head:
+    head = (chunk.title or chunk.text.lstrip().split("\n", 1)[0]).strip()
+    if not head or len(head) > 80:
         return False
     return bool(_CONT_EXACT_RE.fullmatch(head) or _CONT_SUFFIX_RE.search(head))
 
@@ -296,8 +296,6 @@ class BM25Index:
         打分是**全量遍历**（无倒排剪枝、无 ANN）——实测 0.20 ms，
         为它做优化是纯粹的浪费，反而会引入"结果可能不全"的不确定性。
         """
-        if topk <= 0:
-            return []
         scores = self._raw_scores(query)
         ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
         if scope:
@@ -320,7 +318,7 @@ class BM25Index:
             return []
         raw = self._raw_scores(query)
         ranked = sorted(raw.items(), key=lambda kv: (-kv[1], kv[0]))
-        if scope:
+        if scope is not None:
             ranked = [(i, s) for i, s in ranked if self.chunks[i].file == scope]
         if not ranked or topk == 1:
             return [
@@ -344,8 +342,8 @@ class BM25Index:
                     if is_cont:
                         inc_cross_def = inc_neighbor_def
 
-        # 候选记录为 (净超额优势 margin = util - defense, 比较分 util, 原始分 raw)
-        challengers: dict[int, tuple[float, float, float]] = {}
+        # 两类候选先各自通过对应守席门槛，入围后统一按 (比较分 util, 原始分 raw, -idx) 择优
+        challengers: dict[int, tuple[float, float]] = {}
         for p_idx, p_raw in prefix:
             p_chunk = self.chunks[p_idx]
             if p_chunk.file in self._ambiguous_files:
@@ -355,13 +353,12 @@ class BM25Index:
                 continue
             n_raw = raw.get(n_idx, 0.0)
             util = self._neighbor_utility(n_raw, p_raw, is_continuation_slide(self.chunks[n_idx]))
-            margin = util - inc_neighbor_def
-            if util > 0.0 and margin > _UTIL_EPS:
+            if util > 0.0 and util > inc_neighbor_def + _UTIL_EPS:
                 prev = challengers.get(n_idx)
-                if prev is None or margin > prev[0]:
-                    challengers[n_idx] = (margin, util, n_raw)
+                if prev is None or util > prev[0]:
+                    challengers[n_idx] = (util, n_raw)
 
-        if enable_cross_file and not scope and has_full_board:
+        if enable_cross_file and scope is None and has_full_board:
             top_files = {self.chunks[i].file for i, _ in ranked[:topk]}
             if len(top_files) == 1:
                 mono_file = next(iter(top_files))
@@ -369,18 +366,17 @@ class BM25Index:
                     for x_idx, x_raw in ranked[topk:]:
                         if self.chunks[x_idx].file != mono_file:
                             x_util = x_raw / CROSS_FILE_DISCOUNT
-                            margin = x_util - inc_cross_def
-                            if margin > _UTIL_EPS:
+                            if x_util > inc_cross_def + _UTIL_EPS:
                                 prev = challengers.get(x_idx)
-                                if prev is None or margin > prev[0]:
-                                    challengers[x_idx] = (margin, x_util, x_raw)
+                                if prev is None or x_util > prev[0]:
+                                    challengers[x_idx] = (x_util, x_raw)
                             break
 
         selected = list(prefix)
         best_idx: int | None = None
-        best_key: tuple[float, float, float, int] | None = None
-        for c_idx, (c_margin, c_util, c_raw) in challengers.items():
-            cand_key = (c_margin, c_util, c_raw, -c_idx)
+        best_key: tuple[float, float, int] | None = None
+        for c_idx, (c_util, c_raw) in challengers.items():
+            cand_key = (c_util, c_raw, -c_idx)
             if best_key is None or cand_key > best_key:
                 best_key = cand_key
                 best_idx = c_idx
