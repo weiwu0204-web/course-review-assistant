@@ -1,6 +1,6 @@
 ---
 status: current
-verified: a2a2ce4
+verified: 651a9a6
 ---
 
 # 0009：采用前缀锁定的有界邻页窗口重排并隔离引用核验

@@ -1,6 +1,6 @@
 ---
 status: current
-verified: a2a2ce4
+verified: 651a9a6
 ---
 
 # 006 技术方案：知识库检索同课件相邻页窗口重排与评测对比
