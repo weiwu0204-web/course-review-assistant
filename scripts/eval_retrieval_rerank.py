@@ -209,7 +209,7 @@ def _naive_bidirectional_search(index: BM25Index, query: str, scope: str | None 
         if score > 0.0:
             combined[idx] = score
     ranked = sorted(combined.items(), key=lambda kv: (-kv[1], kv[0]))
-    if scope is not None:
+    if scope:
         ranked = [(i, s) for i, s in ranked if index.chunks[i].file == scope]
     return [
         Hit(chunk=index.chunks[i], score=round(s, 4), rank=r)

@@ -39,6 +39,9 @@ def test_search_context_preserves_prefix_rescues_continuation_and_blocks_freerid
         Chunk("a::6", "a", 6, "排版练习 自动生成 续表", "排版练习 自动生成 续表\n正文")
     )
     assert not retriever.is_continuation_slide(
+        Chunk("a::6b", "a", 6, "文档排版：续表", "文档排版：续表\n正文")
+    )
+    assert not retriever.is_continuation_slide(
         Chunk("a::7", "a", 7, "", ("甲" * 77) + "（续）标记使用规范说明\n正文")
     )
 
@@ -155,11 +158,27 @@ def test_search_context_breaks_single_file_monopoly_respects_scope_and_keeps_ver
     scoped = reloaded.index.search_context(q, topk=5, scope="cpu_overview.pptx")
     assert {h.chunk.file for h in scoped} == {"cpu_overview.pptx"}
     assert len(scoped) == 5
+    empty_scoped = reloaded.index.search_context(q, topk=5, scope="")
+    assert [h.chunk.key for h in empty_scoped] == [h.chunk.key for h in reranked]
 
-    # 微弱噪音外援（仅命中“课堂练习”）不得抢走被单一文件包揽的第 5 席
-    kb_only_noise = from_extracted("kb_noise", "计组", [decks[0], decks[2]], [])
-    no_noise_steal = kb_only_noise.index.search_context(q, topk=5)
-    assert {h.chunk.file for h in no_noise_steal} == {"cpu_overview.pptx"}
+    # 定向核验：① 低正分跨课件噪声 (0.2) 无法抢走第 5 席 (7.0)；② 原第 5 席为前缀显式续页时挡住 6.5 分外援
+    guard_chunks = [
+        Chunk("m.pptx::1", "m.pptx", 1, "M1", "甲"),
+        Chunk("m.pptx::2", "m.pptx", 2, "M2", "甲"),
+        Chunk("m.pptx::3", "m.pptx", 3, "M3", "甲"),
+        Chunk("m.pptx::4", "m.pptx", 4, "M4", "甲"),
+        Chunk("m.pptx::5", "m.pptx", 5, "关键明细（续表）", "关键明细（续表）\n表项"),
+        Chunk("x.pptx::1", "x.pptx", 1, "X1", "甲"),
+    ]
+    g_idx = BM25Index(guard_chunks, extra_terms=set())
+    g_idx._raw_scores = lambda _q: {0: 12.0, 1: 11.0, 2: 10.0, 3: 10.0, 4: 7.0, 5: 6.5}  # type: ignore[method-assign]
+    assert g_idx.search_context("任意", topk=5)[4].chunk.key == "m.pptx::5"
+
+    plain_chunks = list(guard_chunks)
+    plain_chunks[4] = Chunk("m.pptx::5", "m.pptx", 5, "普通小结页", "普通小结页\n正文")
+    p_idx = BM25Index(plain_chunks, extra_terms=set())
+    p_idx._raw_scores = lambda _q: {0: 12.0, 1: 11.0, 2: 10.0, 3: 10.0, 4: 7.0, 5: 0.2}  # type: ignore[method-assign]
+    assert p_idx.search_context("任意", topk=5)[4].chunk.key == "m.pptx::5"
 
     # 验证 qa.answer_stream 接入 search_context，且 CitationVerifier 依然拦截张冠李戴的相邻页错引
     qa_decks = [

@@ -79,7 +79,7 @@ _CONT_EXACT_RE = re.compile(
 )
 _CONT_SUFFIX_RE = re.compile(
     r"(?:[（(]\s*(?:续\d*|续页|续表|续图|接上页|承上页|continued|cont\.?)\s*[)）]"
-    r"|\s*[-—:：·]\s*(?:续页|续表|续图|接上页|承上页))$",
+    r"|\s*[-—]\s*(?:续页|续表|续图|接上页|承上页))$",
     re.IGNORECASE,
 )
 
@@ -318,7 +318,7 @@ class BM25Index:
             return []
         raw = self._raw_scores(query)
         ranked = sorted(raw.items(), key=lambda kv: (-kv[1], kv[0]))
-        if scope is not None:
+        if scope:
             ranked = [(i, s) for i, s in ranked if self.chunks[i].file == scope]
         if not ranked or topk == 1:
             return [
@@ -358,7 +358,7 @@ class BM25Index:
                 if prev is None or util > prev[0]:
                     challengers[n_idx] = (util, n_raw)
 
-        if enable_cross_file and scope is None and has_full_board:
+        if enable_cross_file and not scope and has_full_board:
             top_files = {self.chunks[i].file for i, _ in ranked[:topk]}
             if len(top_files) == 1:
                 mono_file = next(iter(top_files))
