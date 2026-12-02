@@ -1,6 +1,6 @@
 ---
 status: current
-verified: 61ef260
+verified: 651a9a6
 ---
 
 # 文档索引（Single Source of Truth）
@@ -37,6 +37,7 @@ verified: 61ef260
 | [ADR 0006：Redis 不可变分块缓存、滑动窗口限流与分级降级](decisions/0006-redis-cache-and-degradation.md) | `current` | 先鉴权后缓存、Lua 原子限流及 Fail-open/Fail-closed 降级策略 |
 | [ADR 0007：绑定账号身份的 AES-256-GCM 用户密钥托管（BYOK）](decisions/0007-byok-aead-credentials.md) | `current` | 只写不回显、AEAD 防跨账号密文移植与 Worker 实时解密止损 |
 | [ADR 0008：宽限期孤儿对象对账与无锁只读作业巡检](decisions/0008-orphan-reconcile-grace-and-readonly-patrol.md) | `current` | 先对象后查库双重防竞态、空库熔断、默认 Dry-run 与无锁队列健康诊断 |
+| [ADR 0009：前缀锁定有界邻页窗口重排与引用核验解耦](decisions/0009-prefix-locked-neighbor-rerank.md) | `current` | 保 `k-1` 争末席防首位翻转、普通邻页 $\le 2s_i$ 防白嫖与单页精确核验隔离 |
 | [复盘：001/002 服务版重构过程与改进](retros/2026-11-service-refactor.md) | `current` | 早期提交粒度、规格留痕与语料脱敏问题复盘及对应新机制 |
 
 ---
@@ -50,6 +51,7 @@ verified: 61ef260
 | [003 Redis 缓存与限流规格](specs/003-redis-cache-ratelimit/spec.md) · [澄清](specs/003-redis-cache-ratelimit/clarify.md) · [方案](specs/003-redis-cache-ratelimit/design.md) · [任务](specs/003-redis-cache-ratelimit/tasks.md) | `current` | 知识库 TTL 热点缓存、关键写接口滑动窗口限流与故障分级降级 |
 | [004 多账号 BYOK 密钥托管规格](specs/004-byok-credentials/spec.md) · [澄清](specs/004-byok-credentials/clarify.md) · [方案](specs/004-byok-credentials/design.md) · [任务](specs/004-byok-credentials/tasks.md) | `current` | 个人 API Key AES-GCM 加密托管、跨账号隔离、清除即止损与工作台设置栏 |
 | [005 存储孤儿对账与队列巡检规格](specs/005-storage-reconcile-ops/spec.md) · [澄清](specs/005-storage-reconcile-ops/clarify.md) · [方案](specs/005-storage-reconcile-ops/design.md) · [任务](specs/005-storage-reconcile-ops/tasks.md) · [审查](specs/005-storage-reconcile-ops/review.md) | `current` | 三表孤儿对象宽限期对账清理、空库熔断保护与只读卡死任务巡检 CLI |
+| [006 知识库邻页窗口重排与评测规格](specs/006-neighbor-window-rerank/spec.md) · [澄清](specs/006-neighbor-window-rerank/clarify.md) · [方案](specs/006-neighbor-window-rerank/design.md) · [任务](specs/006-neighbor-window-rerank/tasks.md) · [审查](specs/006-neighbor-window-rerank/review.md) | `current` | 前缀锁定同课件 `p+1` 重排、单课件破垄断、核验解耦与四臂消融对比 |
 | [服务版启动与回滚手册](runbooks/service-preview.md) | `current` | Docker Compose 启动、增量迁移与镜像快速回滚步骤 |
 | [服务版验收记录](runbooks/service-verification.md) | `current` | 隔离 MySQL / SeaweedFS / 跨进程故障恢复 / 浏览器与回滚实测记录 |
 | [评测语料与复现说明](../eval/README.md) | `current` | 私有语料脱敏边界、评测脚本用法与历史实测指标汇总 |

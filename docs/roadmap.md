@@ -1,6 +1,6 @@
 ---
 status: current
-verified: 61ef260
+verified: 651a9a6
 ---
 
 # 项目路线图（Roadmap）
@@ -10,20 +10,17 @@ verified: 61ef260
 - [x] **桌面版核心基线（`baseline/desktop-0.11.0`）**：PPT/PDF 三层零成本优先提取、图片三层过滤、整课批量生成、真实语料标定的术语覆盖率可见化、基于 MCP 工具的限额自动补漏、纯 Python BM25 流式问答与引用核验、耗时与成本观测统计。
 - [x] **001 服务基础架构（`service/preview-0.1.0`）**：独立服务入口、账号会话与 owner 归属隔离、课件/试题不可变版本与提交快照固定、MySQL 租约队列与独立 worker、SeaweedFS 私有对象存储与 Docker Compose 回滚演练。
 - [x] **002 版本化学习工作台（`service/preview-0.1.1`）**：固定课件版本的私有知识库、SSE 流式引用问答与跨账号历史隔离、章节生成覆盖率诊断、仅追加兼容迁移与无损升降级演练、服务版静态工作台。
-- [x] **AI 工程化 Harness 体系**：S/M/L 分级 SDD+TDD 流程、6 个生命周期 Skills 与文档模板、模块单向依赖架构测试、`ruff` 静态检查与文档健康门禁接入 GitHub Actions。
+- [x] **AI 工程化 Harness 体系**：S/M/L 分级 SDD+TDD 流程、6 个生命周期 Skills 与文档模板、模块单向依赖架构测试、`ruff` 静态检查、文档健康门禁与跨厂商异构代码盲审闭环。
 - [x] **003 Redis 热点缓存与滑动窗口限流**：不可变知识库分块 TTL 缓存、Lua ZSET 滑动窗口限流（`429 + Retry-After`）及 `demo` Fail-open / `model` Fail-closed 分级降级。
 - [x] **004 多账号 BYOK 密钥托管**：绑定 `owner_id` 的 AES-256-GCM 个人 API Key 密文托管、脱敏设置栏与排队中途清除即止损。
-- [x] **005 存储孤儿宽限期对账与卡死任务巡检**：闭环 [ADR 0003](decisions/0003-object-store-without-cross-store-tx.md) 残余风险，支持双后端分页列举、宽限期防在途误删、空库熔断、默认 Dry-run 清理与只读卡死队列巡检 CLI。
+- [x] **005 存储孤儿宽限期对账与卡死任务巡检**：闭环 [ADR 0003](decisions/0003-object-store-without-cross-store-tx.md) 残余风险，支持双后端分页列举、宽限期防在途误删、空库/异库熔断、默认 Dry-run 清理与只读卡死队列巡检 CLI。
+- [x] **006 知识库邻页窗口重排与四臂消融评测**：闭环 [ADR 0004](decisions/0004-bm25-rebuilt-per-library.md) 同课件跨页拆解与单课件霸榜短板，保持 `Hit@1` 与引用核验零退化，在 32 题多场景基准上将 `Anchor Recall@5` 从 `76.6%` 提升至 `92.2%`（`Full-Evidence@5` 从 `53.1%` 升至 `84.4%`）。
 
 ---
 
 ## 下一阶段候选（按完整 SDD + TDD + 并行 Worktree 执行）
 
-以下方向按工程优先级排列，选定其一即可通过 `ppt-clarify → ppt-spec → ppt-tdd → ppt-review → ppt-verify` 走完留痕闭环：
-
-1. **006 · 知识库检索同课件相邻页窗口重排与评测对比（推荐优先）**
-   - 解决 P3 盲评实测暴露的“找对课件但被相邻页挤出 Top-5”（同文件命中 90% vs 精确锚点页 65%）短板，产出优化前后的可复现评测对比。
-2. **007 · 服务版真实模型配额护栏与异步建库扩展**
+1. **007 · 服务版真实模型配额护栏与异步建库扩展**
    - 增加单账号并发批次数与日预算阈值控制，按需将超大课件知识库构建接入后台作业队列。
 
 ---

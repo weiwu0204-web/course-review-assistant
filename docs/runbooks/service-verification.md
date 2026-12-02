@@ -1,9 +1,23 @@
 ---
 status: current
-verified: 61ef260
+verified: 651a9a6
 ---
 
 # 服务版验收记录
+
+## 006 知识库检索同课件相邻页窗口重排与消融评测
+
+2026-12-02，分支 `feat/006-neighbor-window-rerank`（实现与异构审查加固提交 `455a3ea` → `651a9a6`）。
+
+| 验证 | 环境 | 观察 |
+| --- | --- | --- |
+| 全量回归与门禁 | Python 3.13、`ruff`、Node | `ruff check .`、`check_docs`、模块单向依赖断言与前端覆盖率检查全部通过；Python 全量 **332 通过、11 跳过**。 |
+| 前缀锁定邻页重排与核验解耦 | `BM25Index` + `qa.answer_stream` + `CitationVerifier` + 假流式客户端 | 前 `k-1` 名原位锁死（`demo` 首位与 `Hit@1` 零退化）；弱词面细节后页与零分显式续页（含 `（接上页）`、`（续表）`）准确召回；无关新章节零分/微弱正分邻页与非续页标题被拒绝；`scope=""` 与指定 `scope` 过滤兼容；存量序列化 `kb.json` 免重建直接生效；`CitationVerifier` 对指向相邻页的伪造引用仍判 `weak`。 |
+| 四臂消融对比（零成本可复现） | `python -m scripts.eval_retrieval_rerank`（9 份合成专业课课件 / 70 页 / 32 题） | `Baseline` → `Full Rerank`：`Anchor Recall@5` 由 **76.6% → 92.2%（+15.6pp）**，全题必要证据全中率 `Full-Evidence@5` 由 **53.1% → 84.4%（+31.3pp）**，获益 **+10 / 退化 0**（含 2 道唯一金页位于第 5 席的独立题零退化），`Hit@1 = 81.2%` 与 `MRR@5 = 0.887` 零损失，延迟 **p50 0.09 ms / p95 0.12 ms**；对照臂 `Naive Bidirectional` 复现了 `Hit@1` 跌至 `71.9%` 及 4 道独立题退化的负优化现象。 |
+| 双点跨厂商异构协同 | OpenAI Codex（`gpt-6.2-sol`，`max`） | 同会话（Session `01a2356d-2f70-7b71-9258-b2a1fb749b8f`）完成前置数学反例会诊与两轮代码盲审，所有 `P1/P2` 细节均通过 TDD 红绿提交闭环清零。 |
+| 零迁移回滚兼容 | 无数据库或缓存格式变更 | 存量 MySQL 记录、对象存储 `knowledge/*` 与 Redis 热点缓存 100% 兼容，可直接 Revert 代码无损回滚。 |
+
+跨空白装饰隔页（`p+2`）与反向前置页（`p-1`）召回不属本次单席位规则范围（已在基准集 `boundary_honest` 组如实记录）。
 
 ## 005 对象存储孤儿宽限期对账与卡死任务巡检
 

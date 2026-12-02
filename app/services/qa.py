@@ -302,9 +302,10 @@ def answer_from_rewrite(
     t_start = time.perf_counter() if t_start is None else t_start
 
     record_history = append_qa_log if history_sink is None else history_sink
-    # ② 检索
+    # ② 检索（问答上下文走前缀锁定邻页重排，保持 CitationVerifier 单页精确核验不受污染）
     t_r0 = time.perf_counter()
-    hits = kb.index.search(rw.rewritten, topk=topk, scope=scope)
+    search_fn = getattr(kb.index, "search_context", kb.index.search)
+    hits = search_fn(rw.rewritten, topk=topk, scope=scope)
     t_retrieve = time.perf_counter() - t_r0
 
     if not hits:

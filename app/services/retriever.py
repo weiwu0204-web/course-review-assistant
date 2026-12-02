@@ -73,6 +73,20 @@ from app.services.coverage import NUM_UNIT, mine_cn_terms
 _TOKEN_EN = re.compile(r"[A-Za-z][A-Za-z0-9_.\-]*")
 _TOKEN_CN = re.compile(r"[\u4e00-\u9fff]+")
 _WS = re.compile(r"\s+")
+_CONT_EXACT_RE = re.compile(
+    r"^(?:续\d*|续页|续表|续图|接上页|承上页|续前|续上|continued|cont\.?)$",
+    re.IGNORECASE,
+)
+_CONT_SUFFIX_RE = re.compile(
+    r"(?:[（(]\s*(?:续\d*|续页|续表|续图|接上页|承上页|continued|cont\.?)\s*[)）]"
+    r"|\s*[-—]\s*(?:续页|续表|续图|接上页|承上页))$",
+    re.IGNORECASE,
+)
+
+NEIGHBOR_PARENT_CAP = 0.30
+NEIGHBOR_CONT_WEIGHT = 0.15
+CROSS_FILE_DISCOUNT = 0.90
+_UTIL_EPS = 1e-12
 
 #: 单个 chunk 超过这个长度就不再作为引用片段全文展示（前端只给前 N 字 + 省略号）。
 #: 取值依据：实测 chunk p90 = 532 字符，取 600 覆盖绝大多数整页展示需求。
@@ -159,6 +173,18 @@ def _guess_title(text: str) -> str:
     return first if 0 < len(first) <= 40 else ""
 
 
+def is_continuation_slide(chunk: Chunk) -> bool:
+    """识别显式续接页标题（如 `（续）`、`（接上页）`、`续表`、`continued`）。
+
+    若 `chunk.title` 因首行超过 40 字被置空，回退检查正文完整首行（不超过 80 字，不做截断以免伪造行尾），
+    同时严格要求独立短词或括号/破折号尾缀形态，避免将“连续分配”“自动生成 续表”误判为续页。
+    """
+    head = (chunk.title or chunk.text.lstrip().split("\n", 1)[0]).strip()
+    if not head or len(head) > 80:
+        return False
+    return bool(_CONT_EXACT_RE.fullmatch(head) or _CONT_SUFFIX_RE.search(head))
+
+
 def build_chunks(results: list[ExtractionResult]) -> list[Chunk]:
     """把若干份课件的提取结果切成一页一块。
 
@@ -234,13 +260,16 @@ class BM25Index:
         self.idf = {
             w: math.log(1 + (self.n_docs - d + 0.5) / (d + 0.5)) for w, d in df.items()
         }
+        self._page_lookup: dict[tuple[str, int], int] = {}
+        self._ambiguous_files: set[str] = set()
+        for idx, chunk in enumerate(chunks):
+            pair = (chunk.file, chunk.page)
+            if pair in self._page_lookup:
+                self._ambiguous_files.add(chunk.file)
+            else:
+                self._page_lookup[pair] = idx
 
-    def search(self, query: str, topk: int = 5, scope: str | None = None) -> list[Hit]:
-        """检索。`scope` = 限定到某一份课件（界面上就是"只在这一节里找"）。
-
-        打分是**全量遍历**（无倒排剪枝、无 ANN）——实测 0.20 ms，
-        为它做优化是纯粹的浪费，反而会引入"结果可能不全"的不确定性。
-        """
+    def _raw_scores(self, query: str) -> dict[int, float]:
         scores: dict[int, float] = defaultdict(float)
         for w in tokenize(query, self.extra_terms):
             idf = self.idf.get(w)
@@ -252,16 +281,114 @@ class BM25Index:
                     continue
                 denom = f + self.k1 * (1 - self.b + self.b * self.doc_len[i] / self.avgdl)
                 scores[i] += idf * f * (self.k1 + 1) / denom
-            # 注意：scope 过滤放在排序之后（见下），不在这里 continue——
-            # 提前 continue 会让"限定范围"变成一个必须重算全表的操作，
-            # 而现在这样写，同一份索引可以服务任意范围，无需重建。
+        return scores
 
+    @staticmethod
+    def _neighbor_utility(child_score: float, parent_score: float, is_cont: bool) -> float:
+        floor = NEIGHBOR_CONT_WEIGHT * parent_score if is_cont else 0.0
+        boost = min(NEIGHBOR_PARENT_CAP * parent_score, max(child_score, floor))
+        return child_score + boost
+
+    def search(self, query: str, topk: int = 5, scope: str | None = None) -> list[Hit]:
+        """纯单页 BM25 检索（供 `CitationVerifier` 单页精确核验及基线对照使用）。
+
+        `scope` = 限定到某一份课件（界面上就是"只在这一节里找"）。
+        打分是**全量遍历**（无倒排剪枝、无 ANN）——实测 0.20 ms，
+        为它做优化是纯粹的浪费，反而会引入"结果可能不全"的不确定性。
+        """
+        scores = self._raw_scores(query)
         ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
         if scope:
             ranked = [(i, s) for i, s in ranked if self.chunks[i].file == scope]
         return [
             Hit(chunk=self.chunks[i], score=round(s, 4), rank=r)
             for r, (i, s) in enumerate(ranked[:topk], start=1)
+        ]
+
+    def search_context(
+        self,
+        query: str,
+        topk: int = 5,
+        scope: str | None = None,
+        *,
+        enable_cross_file: bool = True,
+    ) -> list[Hit]:
+        """问答上下文检索：原位锁定前 `k-1` 名，仅在末席开展同课件 `p+1` 邻页与跨课件反霸榜竞争。"""
+        if topk <= 0:
+            return []
+        raw = self._raw_scores(query)
+        ranked = sorted(raw.items(), key=lambda kv: (-kv[1], kv[0]))
+        if scope:
+            ranked = [(i, s) for i, s in ranked if self.chunks[i].file == scope]
+        if not ranked or topk == 1:
+            return [
+                Hit(chunk=self.chunks[i], score=round(s, 4), rank=r)
+                for r, (i, s) in enumerate(ranked[:topk], start=1)
+            ]
+
+        prefix = ranked[: topk - 1]
+        prefix_ids = {i for i, _ in prefix}
+        has_full_board = len(ranked) >= topk
+        inc_idx, inc_raw = ranked[topk - 1] if has_full_board else (None, 0.0)
+        inc_neighbor_def = inc_raw
+        inc_cross_def = inc_raw
+        if inc_idx is not None:
+            inc_chunk = self.chunks[inc_idx]
+            if inc_chunk.file not in self._ambiguous_files:
+                parent_idx = self._page_lookup.get((inc_chunk.file, inc_chunk.page - 1))
+                if parent_idx in prefix_ids:
+                    is_cont = is_continuation_slide(inc_chunk)
+                    inc_neighbor_def = self._neighbor_utility(inc_raw, raw[parent_idx], is_cont)
+                    if is_cont:
+                        inc_cross_def = inc_neighbor_def
+
+        # 两类候选先各自通过对应守席门槛，入围后统一按 (比较分 util, 原始分 raw, -idx) 择优
+        challengers: dict[int, tuple[float, float]] = {}
+        for p_idx, p_raw in prefix:
+            p_chunk = self.chunks[p_idx]
+            if p_chunk.file in self._ambiguous_files:
+                continue
+            n_idx = self._page_lookup.get((p_chunk.file, p_chunk.page + 1))
+            if n_idx is None or n_idx in prefix_ids or n_idx == inc_idx:
+                continue
+            n_raw = raw.get(n_idx, 0.0)
+            util = self._neighbor_utility(n_raw, p_raw, is_continuation_slide(self.chunks[n_idx]))
+            if util > 0.0 and util > inc_neighbor_def + _UTIL_EPS:
+                prev = challengers.get(n_idx)
+                if prev is None or util > prev[0]:
+                    challengers[n_idx] = (util, n_raw)
+
+        if enable_cross_file and not scope and has_full_board:
+            top_files = {self.chunks[i].file for i, _ in ranked[:topk]}
+            if len(top_files) == 1:
+                mono_file = next(iter(top_files))
+                if mono_file not in self._ambiguous_files:
+                    for x_idx, x_raw in ranked[topk:]:
+                        if self.chunks[x_idx].file != mono_file:
+                            x_util = x_raw / CROSS_FILE_DISCOUNT
+                            if x_util > inc_cross_def + _UTIL_EPS:
+                                prev = challengers.get(x_idx)
+                                if prev is None or x_util > prev[0]:
+                                    challengers[x_idx] = (x_util, x_raw)
+                            break
+
+        selected = list(prefix)
+        best_idx: int | None = None
+        best_key: tuple[float, float, int] | None = None
+        for c_idx, (c_util, c_raw) in challengers.items():
+            cand_key = (c_util, c_raw, -c_idx)
+            if best_key is None or cand_key > best_key:
+                best_key = cand_key
+                best_idx = c_idx
+
+        if best_idx is not None:
+            selected.append((best_idx, raw.get(best_idx, 0.0)))
+        elif inc_idx is not None:
+            selected.append((inc_idx, inc_raw))
+
+        return [
+            Hit(chunk=self.chunks[i], score=round(s, 4), rank=r)
+            for r, (i, s) in enumerate(selected, start=1)
         ]
 
     # -------------------------------------------------------------- 落盘
