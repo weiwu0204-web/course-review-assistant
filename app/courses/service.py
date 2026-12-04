@@ -69,10 +69,17 @@ class ReviewService:
                 conn.execute(insert(users).values(
                     id=user_id, username=normalized, password_hash=hashed,
                 ))
-        except IntegrityError:
-            with self.db.engine.connect() as conn:
-                if one(conn, select(users.c.id).where(users.c.username == normalized)):
-                    raise ServiceError(409, "账号已存在")
+        except IntegrityError as exc:
+            detail = str(getattr(exc, "orig", exc)).lower()
+            is_username_dup = (
+                "accounts.username" in detail
+                or ("duplicate entry" in detail and "username" in detail)
+                or ("1062" in detail and "username" in detail)
+            )
+            if is_username_dup:
+                with self.db.engine.connect() as conn:
+                    if one(conn, select(users.c.id).where(users.c.username == normalized)):
+                        raise ServiceError(409, "账号已存在")
             raise
         return {"id": user_id, "username": normalized}
 

@@ -4,12 +4,15 @@ import { changeBatch, download, loadBatches, refreshBatch, resetBatch, submitBat
 import { ask, buildBase, loadBases, resetStudy, selectBase } from "./study.js";
 
 const AUTH_SYNC_KEY = "ppt_service_auth_sync";
-let account = "", course = "", view = 0, session = 0, signupMode = "closed";
+let account = "", course = "", view = 0, session = 0, authGen = 0, signupMode = "closed";
 let materials = [], providers = [];
 const selected = new Set();
 
 function notifyAuthChange() {
-  try { localStorage.setItem(AUTH_SYNC_KEY, String(Date.now())); } catch {}
+  try {
+    const nonce = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    localStorage.setItem(AUTH_SYNC_KEY, nonce);
+  } catch {}
 }
 
 function setAuthMode(mode) {
@@ -236,12 +239,16 @@ async function loadAuthConfig() {
 }
 
 async function restoreSession() {
+  const gen = ++authGen;
   try {
     const me = await json("/sessions/current");
+    if (gen !== authGen) return;
     if (me?.username) {
+      if (account && account !== me.username) resetAccount();
       if (account !== me.username) await enterWorkspace(me.username);
     }
   } catch (error) {
+    if (gen !== authGen) return;
     if (error instanceof ApiError && error.status === 401) {
       if (account) resetAccount();
       return;
@@ -250,23 +257,27 @@ async function restoreSession() {
   }
 }
 
-$("tab-login").addEventListener("click", () => { notice(""); setAuthMode("login"); });
-$("tab-signup").addEventListener("click", () => { notice(""); setAuthMode("signup"); });
+$("tab-login").addEventListener("click", () => { authGen++; notice(""); setAuthMode("login"); });
+$("tab-signup").addEventListener("click", () => { authGen++; notice(""); setAuthMode("signup"); });
 
 bind("login-form", "submit", async form => {
+  const gen = ++authGen;
   const data = Object.fromEntries(new FormData(form));
   const login = await json("/sessions?transport=cookie", { method: "POST", body: data });
+  if (gen !== authGen) return;
   form.reset();
   notifyAuthChange();
   await enterWorkspace(login.username || data.username.toLowerCase());
 });
 
 bind("signup-form", "submit", async form => {
+  const gen = ++authGen;
   const data = Object.fromEntries(new FormData(form));
   if (data.password !== data.confirm) throw new Error("两次输入的密码不一致。");
   const payload = { username: data.username, password: data.password };
   if (signupMode === "invite") payload.invite_code = data.invite_code || "";
   const created = await json("/accounts", { method: "POST", body: payload });
+  if (gen !== authGen) return;
   form.reset();
   setAuthMode("login");
   $("login-form").elements.username.value = created.username;
@@ -276,13 +287,20 @@ bind("signup-form", "submit", async form => {
 });
 
 bind("logout", "click", async () => {
-  try { await json("/sessions/current", { method: "DELETE" }); }
-  finally {
-    resetAccount();
-    notifyAuthChange();
-    $("logout").disabled = false;
-    $("login-form").elements.username.focus();
+  const gen = ++authGen;
+  try {
+    await json("/sessions/current", { method: "DELETE" });
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 401)) {
+      if (gen === authGen) $("logout").disabled = false;
+      throw error;
+    }
   }
+  if (gen !== authGen) return;
+  resetAccount();
+  notifyAuthChange();
+  $("logout").disabled = false;
+  $("login-form").elements.username.focus();
 });
 
 window.addEventListener("storage", event => {

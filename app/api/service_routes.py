@@ -7,6 +7,7 @@ import logging
 import mimetypes
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from botocore.exceptions import BotoCoreError
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Header, Query, Request, UploadFile
@@ -66,13 +67,27 @@ class BatchInput(MaterialsInput):
     enable_repair: bool = False
 
 
+_SENSITIVE_FIELDS = frozenset({"password", "invite_code", "api_key"})
+
+
+def _normalize_origin(raw: str) -> str:
+    parsed = urlsplit(raw.strip())
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.hostname or parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        raise ValueError(f"Invalid origin: {raw!r}")
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port = parsed.port
+    default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    return f"{scheme}://{host}" if (port is None or default_port) else f"{scheme}://{host}:{port}"
+
+
 def _client_ip(request: Request, trusted_proxy_hops: int) -> str:
     if trusted_proxy_hops > 0:
         parts = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
         if len(parts) >= trusted_proxy_hops:
             return parts[-trusted_proxy_hops]
-        if parts:
-            return parts[0]
     return request.client.host if request.client and request.client.host else "unknown"
 
 
@@ -89,9 +104,11 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
     invite_code = (signup_invite_code or "").strip()
     if signup_mode == "invite" and not invite_code:
         raise ValueError("Invite signup mode requires signup_invite_code")
+    if len(invite_code) > 256:
+        raise ValueError("signup_invite_code must be at most 256 characters")
     invite_digest = hashlib.sha256(invite_code.encode("utf-8")).digest() if invite_code else b""
     cookie_name = "__Host-review_session" if cookie_secure else "review_session"
-    allowed_origin = public_origin.rstrip("/") if public_origin else None
+    allowed_origin = _normalize_origin(public_origin) if public_origin else None
 
     @asynccontextmanager
     async def lifespan(_):
@@ -107,10 +124,30 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
     api = APIRouter(prefix="/api/v1")
     bearer = HTTPBearer(auto_error=False)
 
+    def verify_origin(request: Request) -> None:
+        origin = request.headers.get("origin")
+        if not origin:
+            raise ServiceError(403, "请求来源不受信任")
+        try:
+            got = _normalize_origin(origin)
+            expected = allowed_origin or _normalize_origin(
+                f"{request.url.scheme}://{request.headers.get('host') or request.url.netloc}"
+            )
+        except ValueError:
+            raise ServiceError(403, "请求来源不受信任") from None
+        if got != expected:
+            raise ServiceError(403, "请求来源不受信任")
+
     @app.middleware("http")
     async def request_rules(request, call_next):
         # Uvicorn is also used directly during preview. A reverse proxy should enforce
         # its own request-size and transfer-time limits before a public rollout.
+        if (request.method == "POST" and request.url.path == "/api/v1/sessions"
+                and request.query_params.get("transport") == "cookie"):
+            try:
+                verify_origin(request)
+            except ServiceError as exc:
+                return JSONResponse({"detail": str(exc)}, status_code=exc.status)
         length = request.headers.get("content-length")
         content_type = request.headers.get("content-type", "").lower()
         if request.method == "POST" and content_type.startswith("multipart/form-data"):
@@ -125,10 +162,15 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
 
     @app.exception_handler(RequestValidationError)
     def validation_error(_, exc: RequestValidationError):
-        safe = [
-            {"loc": err.get("loc", ()), "msg": err.get("msg", "Invalid input"), "type": err.get("type", "value_error")}
-            for err in exc.errors()
-        ]
+        safe = []
+        for err in exc.errors():
+            loc = err.get("loc", ())
+            sensitive = any(str(part) in _SENSITIVE_FIELDS for part in loc)
+            safe.append({
+                "loc": loc,
+                "msg": "输入格式不符合要求" if sensitive else err.get("msg", "Invalid input"),
+                "type": err.get("type", "value_error"),
+            })
         return JSONResponse({"detail": safe}, status_code=422)
 
     @app.exception_handler(ServiceError)
@@ -165,12 +207,6 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
         route = getattr(request.scope.get("route"), "path", "<unknown>")
         logger.warning("Dependency unavailable: %s %s (%s)", request.method, route, type(exc).__name__)
         return JSONResponse({"detail": "服务存储暂不可用"}, status_code=503)
-
-    def verify_origin(request: Request) -> None:
-        origin = request.headers.get("origin")
-        expected = allowed_origin or f"{request.url.scheme}://{request.headers.get('host') or request.url.netloc}"
-        if not origin or origin != expected:
-            raise ServiceError(403, "请求来源不受信任")
 
     def current_session(
         request: Request,
@@ -216,20 +252,20 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
         response.headers["Cache-Control"] = "no-store"
         return {"signup_mode": signup_mode}
 
-    @api.post("/accounts", status_code=201)
-    def signup(body: Signup, request: Request, response: Response):
-        if signup_mode == "closed":
-            raise ServiceError(404, "注册功能未开启")
-        if guard is not None:
+    if signup_mode != "closed":
+        @api.post("/accounts", status_code=201)
+        def signup(body: Signup, request: Request, response: Response):
+            if guard is None:
+                raise GuardUnavailableError("rate limit backend unavailable")
             ip = _client_ip(request, trusted_proxy_hops)
             guard.check_rate("signup", ip, fail_closed=True)
             guard.check_rate("signup_global", "all", fail_closed=True)
-        if signup_mode == "invite":
-            got = hashlib.sha256(body.invite_code.encode("utf-8")).digest()
-            if not hmac.compare_digest(got, invite_digest):
-                raise ServiceError(403, "邀请码无效")
-        response.headers["Cache-Control"] = "no-store"
-        return service.register(body.username, body.password)
+            if signup_mode == "invite":
+                got = hashlib.sha256(body.invite_code.encode("utf-8")).digest()
+                if not hmac.compare_digest(got, invite_digest):
+                    raise ServiceError(403, "邀请码无效")
+            response.headers["Cache-Control"] = "no-store"
+            return service.register(body.username, body.password)
 
     @api.post("/sessions", status_code=201)
     def login(body: Login, request: Request, response: Response,
@@ -255,11 +291,10 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
         return {"username": info["username"], "expires_at": info["expires_at"]}
 
     @api.delete("/sessions/current", status_code=204)
-    def logout(request: Request, response: Response,
-               session_ctx: tuple[str, dict, str] = Depends(current_session)):
+    def logout(response: Response, session_ctx: tuple[str, dict, str] = Depends(current_session)):
         token, _, transport = session_ctx
         service.logout(token)
-        if transport == "cookie" or cookie_name in request.cookies:
+        if transport == "cookie":
             response.delete_cookie(key=cookie_name, path="/", httponly=True, secure=cookie_secure, samesite="lax")
         response.status_code = 204
         return response
