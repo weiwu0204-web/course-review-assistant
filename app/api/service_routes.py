@@ -1,13 +1,16 @@
 """HTTP entrypoint for the service. Desktop settings and local file routes are separate."""
 
 from contextlib import asynccontextmanager
+import hashlib
+import hmac
 import logging
 import mimetypes
 from pathlib import Path
 from typing import Annotated, Literal
 
 from botocore.exceptions import BotoCoreError
-from fastapi import APIRouter, Depends, FastAPI, File, Form, Header, Query, UploadFile
+from fastapi import APIRouter, Depends, FastAPI, File, Form, Header, Query, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
@@ -38,6 +41,12 @@ class Login(BaseModel):
     password: Annotated[str, Field(min_length=1, max_length=256)]
 
 
+class Signup(BaseModel):
+    username: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{3,64}$")]
+    password: Annotated[str, Field(min_length=8, max_length=256)]
+    invite_code: Annotated[str, Field(max_length=256)] = ""
+
+
 class CourseInput(BaseModel):
     title: Annotated[str, Field(min_length=1, max_length=200)]
 
@@ -57,11 +66,33 @@ class BatchInput(MaterialsInput):
     enable_repair: bool = False
 
 
+def _client_ip(request: Request, trusted_proxy_hops: int) -> str:
+    if trusted_proxy_hops > 0:
+        parts = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
+        if len(parts) >= trusted_proxy_hops:
+            return parts[-trusted_proxy_hops]
+        if parts:
+            return parts[0]
+    return request.client.host if request.client and request.client.host else "unknown"
+
+
 def create_service_app(service: ReviewService, *, study: StudyService | None = None,
                        guard: ServiceGuard | None = None,
                        credentials: CredentialStore | None = None,
                        generator_mode: str = "demo",
-                       dispose_on_shutdown: bool = False, repair_allowed: bool = True) -> FastAPI:
+                       dispose_on_shutdown: bool = False, repair_allowed: bool = True,
+                       signup_mode: Literal["closed", "invite", "open"] = "closed",
+                       signup_invite_code: str | None = None,
+                       cookie_secure: bool = False,
+                       public_origin: str | None = None,
+                       trusted_proxy_hops: int = 0) -> FastAPI:
+    invite_code = (signup_invite_code or "").strip()
+    if signup_mode == "invite" and not invite_code:
+        raise ValueError("Invite signup mode requires signup_invite_code")
+    invite_digest = hashlib.sha256(invite_code.encode("utf-8")).digest() if invite_code else b""
+    cookie_name = "__Host-review_session" if cookie_secure else "review_session"
+    allowed_origin = public_origin.rstrip("/") if public_origin else None
+
     @asynccontextmanager
     async def lifespan(_):
         try:
@@ -91,6 +122,14 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
         if request.url.path.startswith(("/api/v1/", "/assets/")):
             response.headers["Cache-Control"] = "no-store"
         return response
+
+    @app.exception_handler(RequestValidationError)
+    def validation_error(_, exc: RequestValidationError):
+        safe = [
+            {"loc": err.get("loc", ()), "msg": err.get("msg", "Invalid input"), "type": err.get("type", "value_error")}
+            for err in exc.errors()
+        ]
+        return JSONResponse({"detail": safe}, status_code=422)
 
     @app.exception_handler(ServiceError)
     def service_error(_, exc: ServiceError):
@@ -127,8 +166,29 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
         logger.warning("Dependency unavailable: %s %s (%s)", request.method, route, type(exc).__name__)
         return JSONResponse({"detail": "服务存储暂不可用"}, status_code=503)
 
-    def current_owner(creds: HTTPAuthorizationCredentials | None = Depends(bearer)) -> str:
-        return service.owner(creds.credentials if creds else None)
+    def verify_origin(request: Request) -> None:
+        origin = request.headers.get("origin")
+        expected = allowed_origin or f"{request.url.scheme}://{request.headers.get('host') or request.url.netloc}"
+        if not origin or origin != expected:
+            raise ServiceError(403, "请求来源不受信任")
+
+    def current_session(
+        request: Request,
+        creds: HTTPAuthorizationCredentials | None = Depends(bearer),
+    ) -> tuple[str, dict, str]:
+        if "authorization" in request.headers:
+            if not creds or creds.scheme.lower() != "bearer":
+                raise ServiceError(401, "请登录")
+            return creds.credentials, service.session_info(creds.credentials), "bearer"
+        token = request.cookies.get(cookie_name)
+        if not token:
+            raise ServiceError(401, "请登录")
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            verify_origin(request)
+        return token, service.session_info(token), "cookie"
+
+    def current_owner(session_ctx: tuple[str, dict, str] = Depends(current_session)) -> str:
+        return session_ctx[1]["owner_id"]
 
     @app.get("/health/live")
     def live():
@@ -151,19 +211,58 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
             "Referrer-Policy": "no-referrer",
         })
 
+    @api.get("/auth-config")
+    def auth_config(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return {"signup_mode": signup_mode}
+
+    @api.post("/accounts", status_code=201)
+    def signup(body: Signup, request: Request, response: Response):
+        if signup_mode == "closed":
+            raise ServiceError(404, "注册功能未开启")
+        if guard is not None:
+            ip = _client_ip(request, trusted_proxy_hops)
+            guard.check_rate("signup", ip, fail_closed=True)
+            guard.check_rate("signup_global", "all", fail_closed=True)
+        if signup_mode == "invite":
+            got = hashlib.sha256(body.invite_code.encode("utf-8")).digest()
+            if not hmac.compare_digest(got, invite_digest):
+                raise ServiceError(403, "邀请码无效")
+        response.headers["Cache-Control"] = "no-store"
+        return service.register(body.username, body.password)
+
     @api.post("/sessions", status_code=201)
-    def login(body: Login, response: Response):
+    def login(body: Login, request: Request, response: Response,
+              transport: Literal["bearer", "cookie"] = "bearer"):
+        if transport == "cookie":
+            verify_origin(request)
         if guard is not None:
             guard.check_rate("login", body.username.lower())
+        token = service.login(body.username, body.password)
         response.headers["Cache-Control"] = "no-store"
-        return {"token": service.login(body.username, body.password),
-                "expires_in": service.session_ttl, "token_type": "bearer"}
+        if transport == "cookie":
+            response.set_cookie(
+                key=cookie_name, value=token, max_age=service.session_ttl,
+                httponly=True, secure=cookie_secure, samesite="lax", path="/",
+            )
+            return {"username": body.username.lower(), "expires_in": service.session_ttl, "token_type": "cookie"}
+        return {"token": token, "expires_in": service.session_ttl, "token_type": "bearer"}
+
+    @api.get("/sessions/current")
+    def get_current_session(response: Response, session_ctx: tuple[str, dict, str] = Depends(current_session)):
+        response.headers["Cache-Control"] = "no-store"
+        info = session_ctx[1]
+        return {"username": info["username"], "expires_at": info["expires_at"]}
 
     @api.delete("/sessions/current", status_code=204)
-    def logout(creds: HTTPAuthorizationCredentials | None = Depends(bearer),
-               _owner: str = Depends(current_owner)):
-        service.logout(creds.credentials)
-        return Response(status_code=204)
+    def logout(request: Request, response: Response,
+               session_ctx: tuple[str, dict, str] = Depends(current_session)):
+        token, _, transport = session_ctx
+        service.logout(token)
+        if transport == "cookie" or cookie_name in request.cookies:
+            response.delete_cookie(key=cookie_name, path="/", httponly=True, secure=cookie_secure, samesite="lax")
+        response.status_code = 204
+        return response
 
     @api.get("/capabilities")
     def capabilities(owner: str = Depends(current_owner)):

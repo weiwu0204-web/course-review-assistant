@@ -1,11 +1,28 @@
 import { $, choices, option } from "./dom.js";
-import { ApiError, json, setSession } from "./api.js";
+import { ApiError, json } from "./api.js";
 import { changeBatch, download, loadBatches, refreshBatch, resetBatch, submitBatch } from "./handbook.js";
 import { ask, buildBase, loadBases, resetStudy, selectBase } from "./study.js";
 
-let account = "", course = "", view = 0, session = 0;
+const AUTH_SYNC_KEY = "ppt_service_auth_sync";
+let account = "", course = "", view = 0, session = 0, signupMode = "closed";
 let materials = [], providers = [];
 const selected = new Set();
+
+function notifyAuthChange() {
+  try { localStorage.setItem(AUTH_SYNC_KEY, String(Date.now())); } catch {}
+}
+
+function setAuthMode(mode) {
+  const isSignup = mode === "signup" && signupMode !== "closed";
+  $("auth-title").textContent = isSignup ? "注册新账号" : "登录";
+  $("auth-subtitle").textContent = isSignup
+    ? "注册后即可拥有独立的课程空间、个人模型 Key 和问答记录。"
+    : "登录后查看自己的课程、复习手册和问答记录。";
+  $("login-form").hidden = isSignup;
+  $("signup-form").hidden = !isSignup;
+  $("tab-login").className = isSignup ? "secondary" : "";
+  $("tab-signup").className = isSignup ? "" : "secondary";
+}
 
 function notice(text, error = false) {
   $("notice").textContent = text;
@@ -15,7 +32,6 @@ function notice(text, error = false) {
 
 function resetAccount() {
   account = "";
-  setSession("");
   session++;
   view++;
   course = "";
@@ -37,12 +53,14 @@ function resetAccount() {
   $("ask-form").reset();
   $("course-form").reset();
   $("login-form").reset();
+  $("signup-form").reset();
   for (const control of document.querySelectorAll("form button[type=submit], #build-kb")) {
     control.disabled = control.id === "ask";
   }
   $("workspace").hidden = true;
   $("logout").hidden = true;
   $("login-panel").hidden = false;
+  setAuthMode("login");
 }
 
 function report(error) {
@@ -185,12 +203,9 @@ function chosen() {
   return [...selected];
 }
 
-bind("login-form", "submit", async form => {
-  const data = Object.fromEntries(new FormData(form));
-  const login = await json("/sessions", { method: "POST", body: data });
-  setSession(login.token);
-  account = data.username;
-  form.reset();
+async function enterWorkspace(username) {
+  session++;
+  account = username;
   $("login-panel").hidden = true;
   $("workspace").hidden = false;
   $("logout").hidden = false;
@@ -203,16 +218,81 @@ bind("login-form", "submit", async form => {
     paintProviderTiers();
   }
   await Promise.all([courses(), stats(), refreshModelSettings(expected)]);
+}
+
+async function loadAuthConfig() {
+  try {
+    const cfg = await json("/auth-config");
+    signupMode = cfg.signup_mode || "closed";
+  } catch {
+    signupMode = "closed";
+  }
+  const enabled = signupMode !== "closed";
+  $("auth-tabs").hidden = !enabled;
+  const inviteInput = $("signup-form").elements.invite_code;
+  $("signup-invite-wrap").hidden = signupMode !== "invite";
+  inviteInput.required = signupMode === "invite";
+  if (!enabled) setAuthMode("login");
+}
+
+async function restoreSession() {
+  try {
+    const me = await json("/sessions/current");
+    if (me?.username) {
+      if (account !== me.username) await enterWorkspace(me.username);
+    }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      if (account) resetAccount();
+      return;
+    }
+    notice(error.message || "暂时无法连接服务，请稍后刷新重试。", true);
+  }
+}
+
+$("tab-login").addEventListener("click", () => { notice(""); setAuthMode("login"); });
+$("tab-signup").addEventListener("click", () => { notice(""); setAuthMode("signup"); });
+
+bind("login-form", "submit", async form => {
+  const data = Object.fromEntries(new FormData(form));
+  const login = await json("/sessions?transport=cookie", { method: "POST", body: data });
+  form.reset();
+  notifyAuthChange();
+  await enterWorkspace(login.username || data.username.toLowerCase());
+});
+
+bind("signup-form", "submit", async form => {
+  const data = Object.fromEntries(new FormData(form));
+  if (data.password !== data.confirm) throw new Error("两次输入的密码不一致。");
+  const payload = { username: data.username, password: data.password };
+  if (signupMode === "invite") payload.invite_code = data.invite_code || "";
+  const created = await json("/accounts", { method: "POST", body: payload });
+  form.reset();
+  setAuthMode("login");
+  $("login-form").elements.username.value = created.username;
+  $("login-form").elements.password.value = "";
+  $("login-form").elements.password.focus();
+  notice(`账号 ${created.username} 注册成功，请输入密码登录。`);
 });
 
 bind("logout", "click", async () => {
   try { await json("/sessions/current", { method: "DELETE" }); }
   finally {
     resetAccount();
+    notifyAuthChange();
     $("logout").disabled = false;
     $("login-form").elements.username.focus();
   }
 });
+
+window.addEventListener("storage", event => {
+  if (event.key === AUTH_SYNC_KEY) void restoreSession();
+});
+
+void (async () => {
+  await loadAuthConfig();
+  await restoreSession();
+})();
 
 bind("course-form", "submit", async form => {
   const expected = session;

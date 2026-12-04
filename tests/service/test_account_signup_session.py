@@ -197,7 +197,7 @@ def test_cookie_session_restore_bearer_precedence_and_secure_name(tmp_path):
             set_cookie = login.headers.get("set-cookie", "")
             assert "review_session=" in set_cookie
             assert "HttpOnly" in set_cookie
-            assert "SameSite=lax" in set_cookie.lower()
+            assert "samesite=lax" in set_cookie.lower()
 
             # 刷新后凭 Cookie 恢复当前会话
             me = client.get("/api/v1/sessions/current")
@@ -265,7 +265,8 @@ def test_cookie_csrf_origin_check_and_logout_clears_cookie(tmp_path):
             assert client.get("/api/v1/sessions/current").status_code == 401
 
             # 重放旧 Cookie 也必须 401（服务端已撤销）
-            replay = client.get("/api/v1/sessions/current", cookies={"review_session": saved_cookie})
+            client.cookies.set("review_session", saved_cookie)
+            replay = client.get("/api/v1/sessions/current")
             assert replay.status_code == 401
     finally:
         db.close()

@@ -31,6 +31,13 @@ class ServiceSettings(BaseSettings):
     rate_limit_login: int = Field(default=10, gt=0)
     rate_limit_ask: int = Field(default=20, gt=0)
     rate_limit_batch: int = Field(default=10, gt=0)
+    rate_limit_signup: int = Field(default=5, gt=0)
+    rate_limit_signup_global: int = Field(default=30, gt=0)
+    signup_mode: Literal["closed", "invite", "open"] = "closed"
+    signup_invite_code: SecretStr | None = None
+    cookie_secure: bool = False
+    public_origin: str | None = None
+    trusted_proxy_hops: int = Field(default=0, ge=0)
     credential_secret: SecretStr | None = None
     generator: Literal["demo", "model", "byok"] = "demo"
     model_api_key: SecretStr | None = None

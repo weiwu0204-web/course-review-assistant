@@ -28,6 +28,8 @@ def make_guard(settings: ServiceSettings) -> ServiceGuard:
         login=settings.rate_limit_login,
         ask=settings.rate_limit_ask,
         batch=settings.rate_limit_batch,
+        signup=settings.rate_limit_signup,
+        signup_global=settings.rate_limit_signup_global,
     )
     if settings.cache_backend == "redis":
         if not settings.redis_url:

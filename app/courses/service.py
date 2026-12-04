@@ -60,16 +60,37 @@ class ReviewService:
             ))
         return token
 
-    def owner(self, token: str | None) -> str:
+    def register(self, username: str, password: str) -> dict:
+        normalized = username.lower()
+        user_id = uuid4().hex
+        hashed = password_hash(password)
+        try:
+            with self.db.engine.begin() as conn:
+                conn.execute(insert(users).values(
+                    id=user_id, username=normalized, password_hash=hashed,
+                ))
+        except IntegrityError:
+            with self.db.engine.connect() as conn:
+                if one(conn, select(users.c.id).where(users.c.username == normalized)):
+                    raise ServiceError(409, "账号已存在")
+            raise
+        return {"id": user_id, "username": normalized}
+
+    def session_info(self, token: str | None) -> dict:
         if not token or len(token) > 128:
             raise ServiceError(401, "请登录")
         with self.db.engine.connect() as conn:
-            row = one(conn, select(sessions.c.owner_id).where(
+            row = one(conn, select(
+                sessions.c.owner_id, users.c.username, sessions.c.expires_at,
+            ).join(users, users.c.id == sessions.c.owner_id).where(
                 sessions.c.digest == digest(token), sessions.c.expires_at > self.db.now(conn),
             ))
         if not row:
             raise ServiceError(401, "会话不存在或已过期")
-        return row["owner_id"]
+        return {"owner_id": row["owner_id"], "username": row["username"], "expires_at": int(row["expires_at"])}
+
+    def owner(self, token: str | None) -> str:
+        return self.session_info(token)["owner_id"]
 
     def logout(self, token: str) -> None:
         with self.db.engine.begin() as conn:
