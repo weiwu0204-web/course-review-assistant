@@ -19,6 +19,9 @@ def create_app():
         raise ValueError("Model mode requires service model configuration")
     if settings.generator == "byok" and not settings.credential_secret:
         raise ValueError("BYOK mode requires PPT_SERVICE_CREDENTIAL_SECRET")
+    invite_code = settings.signup_invite_code.get_secret_value().strip() if settings.signup_invite_code else ""
+    if settings.signup_mode == "invite" and not invite_code:
+        raise ValueError("Invite signup mode requires PPT_SERVICE_SIGNUP_INVITE_CODE")
     db = make_database(settings)
     guard = make_guard(settings)
     creds = make_credentials(settings, db)
@@ -34,4 +37,9 @@ def create_app():
         generator_mode=settings.generator,
         dispose_on_shutdown=True,
         repair_allowed=settings.repair_pricing() is not None,
+        signup_mode=settings.signup_mode,
+        signup_invite_code=invite_code or None,
+        cookie_secure=settings.cookie_secure,
+        public_origin=settings.public_origin,
+        trusted_proxy_hops=settings.trusted_proxy_hops,
     )

@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>复习助手</title>
-  <link rel="stylesheet" href="/assets/workspace.css?v=0.4">
-  <script type="module" src="/assets/workspace.js?v=0.4"></script>
+  <link rel="stylesheet" href="/assets/workspace.css?v=0.5">
+  <script type="module" src="/assets/workspace.js?v=0.5"></script>
 </head>
 <body>
   <header class="site-header">
@@ -17,12 +17,24 @@
   <main class="wrap">
     <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
     <section id="login-panel" class="panel login">
-      <h2>登录</h2>
-      <p class="muted">登录后查看自己的课程、复习手册和问答记录。</p>
+      <div class="section-header">
+        <div><h2 id="auth-title">登录</h2><p id="auth-subtitle" class="muted">登录后查看自己的课程、复习手册和问答记录。</p></div>
+      </div>
+      <div id="auth-tabs" class="row auth-tabs" hidden>
+        <button id="tab-login" type="button">登录</button>
+        <button id="tab-signup" class="secondary" type="button">注册新账号</button>
+      </div>
       <form id="login-form" method="post" class="stack">
         <label>账号<input name="username" autocomplete="username" required maxlength="64"></label>
         <label>密码<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
         <button type="submit">进入工作台</button>
+      </form>
+      <form id="signup-form" method="post" class="stack" hidden>
+        <label>账号（3-64 位字母、数字、_ . -）<input name="username" autocomplete="username" required minlength="3" maxlength="64" pattern="[A-Za-z0-9_.\-]{3,64}"></label>
+        <label>密码（至少 8 位）<input name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="256"></label>
+        <label>确认密码<input name="confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="256"></label>
+        <label id="signup-invite-wrap" hidden>邀请码<input name="invite_code" type="password" autocomplete="off" maxlength="256" placeholder="请输入管理员提供的邀请码"></label>
+        <button type="submit">创建账号</button>
       </form>
     </section>
     <div id="workspace" class="stack" hidden>

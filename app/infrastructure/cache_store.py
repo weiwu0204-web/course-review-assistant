@@ -14,7 +14,7 @@ from uuid import uuid4
 from redis.exceptions import RedisError
 
 logger = logging.getLogger(__name__)
-RateScope = Literal["login", "ask", "batch"]
+RateScope = Literal["login", "ask", "batch", "signup", "signup_global"]
 
 _SLIDING_WINDOW_LUA = """
 local key = KEYS[1]
@@ -61,6 +61,8 @@ class RatePolicy:
     login: int = 10
     ask: int = 20
     batch: int = 10
+    signup: int = 5
+    signup_global: int = 30
 
     def limit_for(self, scope: RateScope) -> int:
         return getattr(self, scope)
@@ -191,14 +193,15 @@ class ServiceGuard:
         except CacheBackendError as exc:
             logger.warning("KB cache write skipped (%s)", exc)
 
-    def check_rate(self, scope: RateScope, subject: str) -> None:
+    def check_rate(self, scope: RateScope, subject: str, *, fail_closed: bool | None = None) -> None:
         limit = self.policy.limit_for(scope)
+        strict = self.fail_closed if fail_closed is None else fail_closed
         try:
             allowed, retry_after = self.backend.allow_rate(
                 f"rl:{scope}:{subject}", limit, self.policy.window_seconds,
             )
         except CacheBackendError as exc:
-            if self.fail_closed:
+            if strict:
                 raise GuardUnavailableError("rate limit backend unavailable") from exc
             logger.warning("Rate limiter unavailable in demo mode (%s); allowing %s", exc, scope)
             return

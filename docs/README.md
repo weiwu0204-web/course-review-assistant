@@ -38,6 +38,7 @@ verified: 651a9a6
 | [ADR 0007：绑定账号身份的 AES-256-GCM 用户密钥托管（BYOK）](decisions/0007-byok-aead-credentials.md) | `current` | 只写不回显、AEAD 防跨账号密文移植与 Worker 实时解密止损 |
 | [ADR 0008：宽限期孤儿对象对账与无锁只读作业巡检](decisions/0008-orphan-reconcile-grace-and-readonly-patrol.md) | `current` | 先对象后查库双重防竞态、空库熔断、默认 Dry-run 与无锁队列健康诊断 |
 | [ADR 0009：前缀锁定有界邻页窗口重排与引用核验解耦](decisions/0009-prefix-locked-neighbor-rerank.md) | `current` | 保 `k-1` 争末席防首位翻转、普通邻页 $\le 2s_i$ 防白嫖与单页精确核验隔离 |
+| [ADR 0010：可开关自助注册与双传输会话架构](decisions/0010-signup-and-cookie-session.md) | `current` | 三档注册开关、先限流后哈希、HttpOnly Cookie + Origin 防 CSRF 与 422 脱敏 |
 | [复盘：001/002 服务版重构过程与改进](retros/2026-11-service-refactor.md) | `current` | 早期提交粒度、规格留痕与语料脱敏问题复盘及对应新机制 |
 
 ---
@@ -52,6 +53,7 @@ verified: 651a9a6
 | [004 多账号 BYOK 密钥托管规格](specs/004-byok-credentials/spec.md) · [澄清](specs/004-byok-credentials/clarify.md) · [方案](specs/004-byok-credentials/design.md) · [任务](specs/004-byok-credentials/tasks.md) | `current` | 个人 API Key AES-GCM 加密托管、跨账号隔离、清除即止损与工作台设置栏 |
 | [005 存储孤儿对账与队列巡检规格](specs/005-storage-reconcile-ops/spec.md) · [澄清](specs/005-storage-reconcile-ops/clarify.md) · [方案](specs/005-storage-reconcile-ops/design.md) · [任务](specs/005-storage-reconcile-ops/tasks.md) · [审查](specs/005-storage-reconcile-ops/review.md) | `current` | 三表孤儿对象宽限期对账清理、空库熔断保护与只读卡死任务巡检 CLI |
 | [006 知识库邻页窗口重排与评测规格](specs/006-neighbor-window-rerank/spec.md) · [澄清](specs/006-neighbor-window-rerank/clarify.md) · [方案](specs/006-neighbor-window-rerank/design.md) · [任务](specs/006-neighbor-window-rerank/tasks.md) · [审查](specs/006-neighbor-window-rerank/review.md) | `current` | 前缀锁定同课件 `p+1` 重排、单课件破垄断、核验解耦与四臂消融对比 |
+| [007 账号注册与持久化会话规格](specs/007-account-signup-session/spec.md) · [澄清](specs/007-account-signup-session/clarify.md) · [方案](specs/007-account-signup-session/design.md) · [任务](specs/007-account-signup-session/tasks.md) · [审查](specs/007-account-signup-session/review.md) | `current` | 三档自助注册、先限流后哈希、HttpOnly Cookie 刷新恢复、Origin 防 CSRF 与 422 脱敏 |
 | [服务版启动与回滚手册](runbooks/service-preview.md) | `current` | Docker Compose 启动、增量迁移与镜像快速回滚步骤 |
 | [服务版验收记录](runbooks/service-verification.md) | `current` | 隔离 MySQL / SeaweedFS / 跨进程故障恢复 / 浏览器与回滚实测记录 |
 | [评测语料与复现说明](../eval/README.md) | `current` | 私有语料脱敏边界、评测脚本用法与历史实测指标汇总 |

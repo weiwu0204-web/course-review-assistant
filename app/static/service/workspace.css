@@ -27,6 +27,8 @@ main { padding: 24px 0 40px; }
 .aligned { align-items: flex-end; }
 .panel { min-width: 0; background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
 .login { max-width: 420px; margin: 48px auto 0; }
+.auth-tabs { margin-top: 10px; }
+.auth-tabs button { flex: 1 1 0; }
 .study { grid-column: 1 / -1; }
 .section-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .study-content, .course-picker, form, .divider { margin-top: 12px; }
