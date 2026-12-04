@@ -23,13 +23,15 @@ class _FailingBackend(MemoryCacheBackend):
         raise CacheBackendError("redis down")
 
 
-def _make_app(tmp_path, *, signup_mode="closed", signup_invite_code=None, guard=None,
+def _make_app(tmp_path, *, signup_mode="closed", signup_invite_code=None, guard="auto",
               cookie_secure=False, public_origin=None, trusted_proxy_hops=0):
     tmp_path.mkdir(parents=True, exist_ok=True)
     db = Database(f"sqlite:///{(tmp_path / 'state.db').as_posix()}")
     db.initialize()
     db.create_user("alice", "alice-test-password")
     service = ReviewService(db, LocalObjects(tmp_path / "objects"))
+    if guard == "auto":
+        guard = ServiceGuard(MemoryCacheBackend(), policy=RatePolicy(signup=50, signup_global=100), fail_closed=False)
     app = create_service_app(
         service,
         guard=guard,
@@ -280,9 +282,72 @@ def test_static_workspace_exposes_signup_and_cookie_bootstrap(tmp_path):
             api_js = client.get("/assets/api.js").text
             ws_js = client.get("/assets/workspace.js").text
             assert 'id="signup-form"' in html
+            assert 'pattern="[A-Za-z0-9_.\\-]{3,64}"' in html
             assert 'credentials: "same-origin"' in api_js
             assert "/auth-config" in ws_js
             assert "/sessions/current" in ws_js
             assert "/sessions?transport=cookie" in ws_js
     finally:
         db.close()
+
+
+def test_codex_review_regressions_edge_security_and_precedence(tmp_path):
+    # 1) closed 模式即使请求体非法也必须直接返回 404（非 422）
+    app_closed, db_closed, _ = _make_app(tmp_path / "c404", signup_mode="closed")
+    try:
+        with TestClient(app_closed) as client:
+            res = client.post("/api/v1/accounts", json={"username": "x", "password": "1"})
+            assert res.status_code == 404
+            # Cookie 登录缺 Origin 且请求体非法，必须直接返回 403（非 422）
+            c_login = client.post("/api/v1/sessions?transport=cookie", json={"username": "", "password": ""})
+            assert c_login.status_code == 403
+    finally:
+        db_closed.close()
+
+    # 2) 开启注册但 guard=None 时必须 Fail-closed 返回 503
+    app_noguard, db_noguard, _ = _make_app(tmp_path / "ng", signup_mode="open", guard=None)
+    try:
+        with TestClient(app_noguard) as client:
+            res = client.post("/api/v1/accounts", json={"username": "no_guard", "password": "password1234"})
+            assert res.status_code == 503
+    finally:
+        db_noguard.close()
+
+    # 3) Bearer 退出绝不能清除独立的 Cookie 会话
+    app_b, db_b, _ = _make_app(tmp_path / "bearer_logout")
+    try:
+        with TestClient(app_b, base_url="http://testserver") as client:
+            c_res = client.post(
+                "/api/v1/sessions?transport=cookie",
+                headers={"Origin": "http://testserver"},
+                json={"username": "alice", "password": "alice-test-password"},
+            )
+            assert c_res.status_code == 201
+            b_res = client.post("/api/v1/sessions", json={"username": "alice", "password": "alice-test-password"})
+            bearer_token = b_res.json()["token"]
+            out = client.delete("/api/v1/sessions/current", headers={"Authorization": f"Bearer {bearer_token}"})
+            assert out.status_code == 204
+            assert "review_session=" not in out.headers.get("set-cookie", "")
+            # Cookie 会话仍然有效
+            assert client.get("/api/v1/sessions/current").status_code == 200
+    finally:
+        db_b.close()
+
+    # 4) public_origin 带默认端口 :443 时能正确规范化匹配浏览器 Origin
+    app_norm, db_norm, _ = _make_app(
+        tmp_path / "norm", cookie_secure=True, public_origin="https://review.example.com:443/",
+    )
+    try:
+        with TestClient(app_norm, base_url="https://review.example.com") as client:
+            res = client.post(
+                "/api/v1/sessions?transport=cookie",
+                headers={"Origin": "https://review.example.com"},
+                json={"username": "alice", "password": "alice-test-password"},
+            )
+            assert res.status_code == 201
+    finally:
+        db_norm.close()
+
+    # 5) 邀请码超过 256 字符启动时拒绝
+    with pytest.raises(ValueError, match="256"):
+        _make_app(tmp_path / "long_inv", signup_mode="invite", signup_invite_code="A" * 257)
