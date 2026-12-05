@@ -16,14 +16,13 @@ verified: 651a9a6
 - [x] **005 存储孤儿宽限期对账与卡死任务巡检**：闭环 [ADR 0003](decisions/0003-object-store-without-cross-store-tx.md) 残余风险，支持双后端分页列举、宽限期防在途误删、空库/异库熔断、默认 Dry-run 清理与只读卡死队列巡检 CLI。
 - [x] **006 知识库邻页窗口重排与四臂消融评测**：闭环 [ADR 0004](decisions/0004-bm25-rebuilt-per-library.md) 同课件跨页拆解与单课件霸榜短板，保持 `Hit@1` 与引用核验零退化，在 32 题多场景基准上将 `Anchor Recall@5` 从 `76.6%` 提升至 `92.2%`（`Full-Evidence@5` 从 `53.1%` 升至 `84.4%`）。
 - [x] **007 账号自助注册与持久化会话闭环**：新增三档注册模式（`closed`/`invite`/`open`）、先限流后哈希与 Fail-closed 保护、`HttpOnly` Cookie 刷新无感恢复（100% 兼容 Bearer）、Origin CSRF 校验及 `422` 敏感字段脱敏。
+- [x] **008 课程工作台界面重组与按课程任务查询**：新增无 N+1 的 `GET /api/v1/courses/{course}/batches` 聚合查询解决跨课程 100 条截断 Bug，将工作台重组为「资料库 / 复习手册 / 课件问答」三视图 + 原生 `<dialog>` 模型设置弹窗 + 共享选材条 + 轮询/SSE/429 生命周期加固。
 
 ---
 
 ## 下一阶段候选（按完整 SDD + TDD + 并行 Worktree 执行）
 
-1. **008 · 课程工作台界面重组与按课程任务查询**
-   - 顶栏瘦身、模型设置收进原生弹窗、资料/手册/问答三视图共享选材，补齐 `GET /api/v1/courses/{id}/batches` 解决跨课程 100 条截断问题。
-2. **009 · 在线 Markdown 渲染、手册预览与 90 秒演示路径**
+1. **009 · 在线 Markdown 渲染、手册预览与 90 秒演示路径**
    - 同源接入 `marked + DOMPurify` 渲染问答与复习手册在线预览，开放知识库 `scope` 课件筛选，完善 README 演示指南。
 
 ---
