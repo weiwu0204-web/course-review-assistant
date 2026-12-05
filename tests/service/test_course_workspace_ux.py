@@ -157,8 +157,12 @@ def test_static_workspace_exposes_three_tabs_dialog_and_lifecycle_hooks(tmp_path
             assert 'id="panel-study"' in html
             assert 'id="selection-bar"' in html
             assert 'id="stop-ask"' in html
-            assert "/courses/${courseId}/batches" in handbook_js
+            assert "/courses/${courseId}/batches?limit=100" in handbook_js
             assert "visibilitychange" in handbook_js
+            assert "listSeq" in handbook_js
             assert "Retry-After" in api_js
+            assert "Date.parse" in api_js
+            ws_js = client.get("/assets/workspace.js").text
+            assert 'addEventListener("close"' in ws_js
     finally:
         db.close()
