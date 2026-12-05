@@ -376,6 +376,14 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
             owner, course, key, body.materials, body.exam, body.model_dump(exclude={"materials", "exam"}),
         )
 
+    @api.get("/courses/{course}/batches")
+    def list_course_batches(
+        course: Id,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+        owner: str = Depends(current_owner),
+    ):
+        return service.list_course_batches(owner, course, limit)
+
     @api.get("/batches")
     def list_batches(limit: Annotated[int, Query(ge=1, le=100)] = 20, owner: str = Depends(current_owner)):
         return service.list_batches(owner, limit)

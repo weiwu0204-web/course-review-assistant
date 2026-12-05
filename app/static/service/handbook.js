@@ -8,11 +8,17 @@ const statusLabel = {
 let timer;
 let sequence = 0;
 let previousRequest;
+let handbookVisible = false;
+let pendingPoll = null;
+
+function canPoll() {
+  return handbookVisible && !document.hidden;
+}
 
 function paint(batch) {
   const jobs = batch?.jobs ?? [];
   const inProgress = batch && ["queued", "running"].includes(batch.status);
-  $("batch-state").textContent = batch ? statusLabel[batch.status] ?? batch.status : "";
+  $("batch-state").textContent = batch ? `当前状态：${statusLabel[batch.status] ?? batch.status}` : "暂无任务";
   $("jobs").replaceChildren(...jobs.map(job => {
     const info = job.diagnostics;
     let coverage = "";
@@ -43,31 +49,64 @@ function paint(batch) {
   $("download").disabled = !!inProgress || !jobs.some(job => job.status === "done");
 }
 
+export function setHandbookVisible(visible) {
+  handbookVisible = !!visible;
+  if (!canPoll()) {
+    clearTimeout(timer);
+    return;
+  }
+  if (pendingPoll) {
+    const { batchId, guard, report } = pendingPoll;
+    if (guard() && $("batch").value === batchId) void refreshBatch(batchId, guard, report);
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!canPoll()) {
+    clearTimeout(timer);
+  } else if (pendingPoll) {
+    const { batchId, guard, report } = pendingPoll;
+    if (guard() && $("batch").value === batchId) void refreshBatch(batchId, guard, report);
+  }
+});
+
 export function resetBatch() {
   clearTimeout(timer);
   sequence++;
   previousRequest = undefined;
+  pendingPoll = null;
   $("batch").replaceChildren();
   paint();
 }
 
-export async function loadBatches(courseId, guard) {
-  const rows = (await json("/batches?limit=100")).filter(row => row.course_id === courseId);
+export async function loadBatches(courseId, guard, report, preferred = "") {
+  const prev = $("batch").value;
+  const rows = await json(`/courses/${courseId}/batches?limit=50`);
   if (!guard()) return;
-  choices($("batch"), rows, "请选择任务", row => when(row.created_at) + " · " + row.id.slice(0, 7));
+  choices($("batch"), rows, "请选择任务", row =>
+    `${when(row.created_at)} · ${statusLabel[row.status] ?? row.status}（${row.done_count}/${row.job_count}）`);
+  const target = preferred && rows.some(r => r.id === preferred)
+    ? preferred
+    : (prev && rows.some(r => r.id === prev) ? prev : rows[0]?.id ?? "");
+  $("batch").value = target;
+  if (target) await refreshBatch(target, guard, report);
+  else paint();
 }
 
 export async function refreshBatch(batchId, guard, report) {
   clearTimeout(timer);
   const call = ++sequence;
-  if (!batchId) { paint(); return; }
+  if (!batchId) { pendingPoll = null; paint(); return; }
   const active = () => guard() && $("batch").value === batchId && sequence === call;
   try {
     const result = await json("/batches/" + batchId);
     if (!active()) return;
     paint(result);
     if (["queued", "running"].includes(result.status)) {
-      timer = setTimeout(() => void refreshBatch(batchId, guard, report), 1250);
+      pendingPoll = { batchId, guard, report };
+      if (canPoll()) timer = setTimeout(() => void refreshBatch(batchId, guard, report), 1250);
+    } else {
+      pendingPoll = null;
     }
   } catch (error) {
     if (active()) report(error);
