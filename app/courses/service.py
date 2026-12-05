@@ -149,6 +149,48 @@ class ReviewService:
                                 .order_by(batches.c.created_at.desc(), batches.c.id.desc()).limit(limit))
             return [dict(row) for row in rows.mappings()]
 
+    @staticmethod
+    def _batch_status(states: set[str]) -> str:
+        if states & {"queued", "running"}:
+            return "running" if states != {"queued"} else "queued"
+        if states == {"done"}:
+            return "done"
+        if "cancelled" in states:
+            return "cancelled"
+        if "done" in states:
+            return "partial"
+        return "failed"
+
+    def list_course_batches(self, owner: str, course: str, limit: int = 50) -> list[dict]:
+        with self.db.engine.connect() as conn:
+            self._course(conn, owner, course)
+            rows = conn.execute(
+                select(batches.c.id, batches.c.course_title, batches.c.course_id, batches.c.created_at)
+                .where(batches.c.owner_id == owner, batches.c.course_id == course)
+                .order_by(batches.c.created_at.desc(), batches.c.id.desc())
+                .limit(limit)
+            ).mappings().all()
+            if not rows:
+                return []
+            batch_ids = [row["id"] for row in rows]
+            job_rows = conn.execute(
+                select(jobs.c.batch_id, jobs.c.status).where(jobs.c.batch_id.in_(batch_ids))
+            ).mappings().all()
+        by_batch: dict[str, list[str]] = {}
+        for j in job_rows:
+            by_batch.setdefault(j["batch_id"], []).append(j["status"])
+        result = []
+        for row in rows:
+            statuses = by_batch.get(row["id"], [])
+            result.append({
+                **dict(row),
+                "status": self._batch_status(set(statuses)),
+                "job_count": len(statuses),
+                "done_count": sum(1 for s in statuses if s == "done"),
+                "failed_count": sum(1 for s in statuses if s == "failed"),
+            })
+        return result
+
     def publish(self, owner: str, course: str, *, material: str | None, kind: str | None,
                 base: int, filename: str, source: BinaryIO, size: int) -> dict:
         material_id = material or uuid4().hex
@@ -285,17 +327,7 @@ class ReviewService:
 
     def batch(self, owner: str, batch_id: str) -> dict:
         item, rows = self._batch_rows(owner, batch_id)
-        states = {row["status"] for row in rows}
-        if states & {"queued", "running"}:
-            state = "running" if states != {"queued"} else "queued"
-        elif states == {"done"}:
-            state = "done"
-        elif "cancelled" in states:
-            state = "cancelled"
-        elif "done" in states:
-            state = "partial"
-        else:
-            state = "failed"
+        state = self._batch_status({row["status"] for row in rows})
         return {
             "id": item["id"], "course_id": item["course_id"], "status": state,
             "jobs": [{key: row[key] for key in ("id", "position", "status", "attempts", "error",

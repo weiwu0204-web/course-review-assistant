@@ -1,10 +1,14 @@
 import { $, choices, option } from "./dom.js";
 import { ApiError, json } from "./api.js";
-import { changeBatch, download, loadBatches, refreshBatch, resetBatch, submitBatch } from "./handbook.js";
-import { ask, buildBase, loadBases, resetStudy, selectBase } from "./study.js";
+import {
+  changeBatch, download, loadBatches, refreshBatch, resetBatch, setHandbookVisible, submitBatch,
+} from "./handbook.js";
+import { ask, buildBase, loadBases, resetStudy, selectBase, stopAsk } from "./study.js";
 
 const AUTH_SYNC_KEY = "ppt_service_auth_sync";
-let account = "", course = "", view = 0, session = 0, authGen = 0, signupMode = "closed";
+const TABS = ["materials", "handbook", "study"];
+let account = "", course = "", activeTab = "materials";
+let view = 0, session = 0, authGen = 0, signupMode = "closed";
 let materials = [], providers = [];
 const selected = new Set();
 
@@ -13,6 +17,12 @@ function notifyAuthChange() {
     const nonce = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     localStorage.setItem(AUTH_SYNC_KEY, nonce);
   } catch {}
+}
+
+function notice(text, error = false) {
+  $("notice").textContent = text;
+  $("notice").dataset.error = error;
+  $("notice").hidden = !text;
 }
 
 function setAuthMode(mode) {
@@ -27,29 +37,50 @@ function setAuthMode(mode) {
   $("tab-signup").className = isSignup ? "" : "secondary";
 }
 
-function notice(text, error = false) {
-  $("notice").textContent = text;
-  $("notice").dataset.error = error;
-  $("notice").hidden = !text;
+function setActiveTab(tab) {
+  activeTab = TABS.includes(tab) ? tab : "materials";
+  for (const name of TABS) {
+    $(`tab-${name}`).setAttribute("aria-selected", String(name === activeTab));
+    $(`panel-${name}`).hidden = name !== activeTab;
+  }
+  setHandbookVisible(activeTab === "handbook" && !!course && !!account);
+}
+
+function closeSettingsDialog() {
+  const dialog = $("settings-dialog");
+  if (dialog?.open) dialog.close();
+}
+
+function openSettingsDialog() {
+  const dialog = $("settings-dialog");
+  if (dialog && !dialog.open) dialog.showModal();
 }
 
 function resetAccount() {
+  closeSettingsDialog();
   account = "";
   session++;
   view++;
   course = "";
   materials = [];
   selected.clear();
+  setHandbookVisible(false);
   resetBatch();
   resetStudy();
   $("course").replaceChildren();
-  $("materials").replaceChildren();
+  $("courseware-list").replaceChildren();
+  $("exam-list").replaceChildren();
   $("account-name").textContent = "";
   $("stats").textContent = "";
   $("model-status").textContent = "";
+  $("open-settings").textContent = "模型设置";
+  $("open-settings").hidden = true;
+  $("byok-banner").hidden = true;
   $("clear-model-key").hidden = true;
   $("model-tier-wrap").hidden = true;
   $("repair-option").hidden = true;
+  $("course-form").hidden = true;
+  $("selection-bar").hidden = true;
   $("model-form").reset();
   $("upload-form").reset();
   $("batch-form").reset();
@@ -121,40 +152,84 @@ async function refreshModelSettings(expected = session) {
   if (session !== expected) return;
   $("repair-option").hidden = !caps.auto_repair;
   $("clear-model-key").hidden = !status.configured;
+  $("byok-banner").hidden = status.configured || status.effective_mode !== "byok_unconfigured";
   if (status.configured) {
     const tierNote = status.tier ? ` · ${status.tier}` : "";
     $("model-status").textContent = `已绑定个人 Key：${status.provider_name}${tierNote}（${status.key_tail}）`;
+    $("open-settings").textContent = `模型：${status.provider_name}`;
     $("model-form").elements.provider_id.value = status.provider_id;
     paintProviderTiers();
     if (status.tier) $("model-form").elements.tier.value = status.tier;
   } else if (status.effective_mode === "byok_unconfigured") {
     $("model-status").textContent = "尚未绑定个人 API Key；生成手册或提问前请先保存你自己的 Key。";
+    $("open-settings").textContent = "模型：待配置 Key";
   } else {
     $("model-status").textContent = "未绑定个人 API Key（当前使用演示预览或服务端默认配置）。";
+    $("open-settings").textContent = "模型：默认/演示";
   }
+}
+
+function paintSelectionSummary() {
+  const byId = new Map(materials.filter(row => row.kind === "courseware").map(row => [row.id, row]));
+  const picked = [...selected].map(id => byId.get(id)).filter(Boolean);
+  const count = picked.length;
+  $("selection-bar").hidden = count === 0;
+  const names = picked.slice(0, 3).map(r => `${r.name} v${r.revision}`).join("、");
+  const suffix = count > 3 ? ` 等 ${count} 份课件` : "";
+  const summary = count ? `已选 ${count} 份课件：${names}${suffix}` : "尚未勾选课件，请先在资料库中选择。";
+  $("selection-summary").textContent = summary;
+  $("handbook-selection").textContent = summary;
+  $("study-selection").textContent = count
+    ? `当前选中 ${count} 份课件可用于新建固定版本知识库。`
+    : "新建知识库前，请先在资料库勾选至少 1 份课件。";
 }
 
 function paintMaterials() {
   for (const id of selected) if (!materials.some(row => row.id === id)) selected.delete(id);
-  $("materials").replaceChildren(...materials.map(row => {
-    const label = document.createElement("label");
-    label.className = "item-check";
-    const name = document.createElement("span");
-    name.textContent = `${row.name} · v${row.revision}${row.kind === "exam" ? "（试题）" : ""}`;
-    if (row.kind === "courseware") {
+  const coursewares = materials.filter(row => row.kind === "courseware");
+  const exams = materials.filter(row => row.kind === "exam");
+
+  if (!coursewares.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "暂无课件，请在上方上传 .pptx 或 .pdf 文件。";
+    $("courseware-list").replaceChildren(empty);
+  } else {
+    $("courseware-list").replaceChildren(...coursewares.map(row => {
+      const label = document.createElement("label");
+      label.className = "item-check";
       const box = document.createElement("input");
       box.type = "checkbox";
       box.value = row.id;
       box.checked = selected.has(row.id);
-      box.addEventListener("change", () => box.checked ? selected.add(row.id) : selected.delete(row.id));
-      label.append(box);
-    }
-    label.append(name);
-    return label;
-  }));
-  const exams = materials.filter(row => row.kind === "exam");
+      box.addEventListener("change", () => {
+        box.checked ? selected.add(row.id) : selected.delete(row.id);
+        paintSelectionSummary();
+      });
+      const name = document.createElement("span");
+      name.textContent = `${row.name} · v${row.revision}`;
+      label.append(box, name);
+      return label;
+    }));
+  }
+
+  if (!exams.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "暂无试题（可选，支持 .txt / .md / .pdf）。";
+    $("exam-list").replaceChildren(empty);
+  } else {
+    $("exam-list").replaceChildren(...exams.map(row => {
+      const div = document.createElement("div");
+      div.textContent = `${row.name} · v${row.revision}`;
+      return div;
+    }));
+  }
+
   choices($("batch-form").elements.exam, exams, "不附试题", row => `${row.name} v${row.revision}`);
+  $("exam-mode-wrap").hidden = !$("batch-form").elements.exam.value;
   paintUpload();
+  paintSelectionSummary();
 }
 
 function paintUpload() {
@@ -182,10 +257,11 @@ async function openCourse(id) {
   paintMaterials();
   $("course-tools").hidden = !id;
   $("course-empty").hidden = !!id;
+  setActiveTab(activeTab);
   if (!id) return;
   const guard = viewGuard();
   try {
-    await Promise.all([loadMaterials(id, guard), loadBatches(id, guard), loadBases(id, guard)]);
+    await Promise.all([loadMaterials(id, guard), loadBatches(id, guard, report), loadBases(id, guard)]);
   } catch (error) {
     if (guard()) throw error;
   }
@@ -201,7 +277,7 @@ async function courses(preferred) {
 }
 
 function chosen() {
-  if (!selected.size) throw new Error("请至少勾选一份课件。");
+  if (!selected.size) throw new Error("请先在资料库至少勾选一份课件。");
   if (selected.size > 20) throw new Error("一次最多选择 20 份课件。");
   return [...selected];
 }
@@ -211,6 +287,7 @@ async function enterWorkspace(username) {
   account = username;
   $("login-panel").hidden = true;
   $("workspace").hidden = false;
+  $("open-settings").hidden = false;
   $("logout").hidden = false;
   $("account-name").textContent = account;
   const expected = session;
@@ -259,6 +336,38 @@ async function restoreSession() {
 
 $("tab-login").addEventListener("click", () => { authGen++; notice(""); setAuthMode("login"); });
 $("tab-signup").addEventListener("click", () => { authGen++; notice(""); setAuthMode("signup"); });
+$("open-settings").addEventListener("click", openSettingsDialog);
+$("banner-settings").addEventListener("click", openSettingsDialog);
+$("close-settings").addEventListener("click", closeSettingsDialog);
+$("settings-dialog").addEventListener("close", () => { $("model-form").elements.api_key.value = ""; });
+$("toggle-new-course").addEventListener("click", () => {
+  const form = $("course-form");
+  form.hidden = !form.hidden;
+  if (!form.hidden) form.elements.title.focus();
+});
+
+for (const name of TABS) {
+  $(`tab-${name}`).addEventListener("click", () => setActiveTab(name));
+}
+
+$("select-all-cw").addEventListener("click", () => {
+  for (const row of materials) if (row.kind === "courseware") selected.add(row.id);
+  paintMaterials();
+});
+for (const id of ["select-none-cw", "clear-selection"]) {
+  $(id).addEventListener("click", () => { selected.clear(); paintMaterials(); });
+}
+$("go-handbook").addEventListener("click", () => {
+  setActiveTab("handbook");
+  $("new-batch-box").open = true;
+});
+for (const id of ["edit-selection-handbook", "edit-selection-study"]) {
+  $(id).addEventListener("click", () => setActiveTab("materials"));
+}
+$("batch-form").elements.exam.addEventListener("change", event => {
+  $("exam-mode-wrap").hidden = !event.target.value;
+});
+$("stop-ask").addEventListener("click", stopAsk);
 
 bind("login-form", "submit", async form => {
   const gen = ++authGen;
@@ -303,20 +412,12 @@ bind("logout", "click", async () => {
   $("login-form").elements.username.focus();
 });
 
-window.addEventListener("storage", event => {
-  if (event.key === AUTH_SYNC_KEY) void restoreSession();
-});
-
-void (async () => {
-  await loadAuthConfig();
-  await restoreSession();
-})();
-
 bind("course-form", "submit", async form => {
   const expected = session;
   const value = await json("/courses", { method: "POST", body: { title: form.elements.title.value } });
   if (session !== expected) return;
   form.reset();
+  form.hidden = true;
   await courses(value.id);
 });
 
@@ -337,6 +438,8 @@ bind("model-form", "submit", async form => {
   if (session !== expected) return;
   form.elements.api_key.value = "";
   await refreshModelSettings(expected);
+  if (session !== expected) return;
+  closeSettingsDialog();
   notice("个人 API Key 已加密保存。");
 });
 
@@ -353,8 +456,10 @@ bind("upload-form", "submit", async form => {
   if (!course) return;
   const cid = course, guard = viewGuard();
   const target = materials.find(row => row.id === form.elements.material.value);
+  const file = form.elements.file.files[0];
+  notice(`正在上传 ${file.name}…`);
   const data = new FormData();
-  data.set("file", form.elements.file.files[0]);
+  data.set("file", file);
   data.set("base_revision", target?.revision ?? 0);
   data.set("kind", form.elements.kind.value);
   const root = `/courses/${cid}/materials`;
@@ -382,10 +487,9 @@ bind("batch-form", "submit", async form => {
   };
   const result = await submitBatch(cid, payload);
   if (!guard()) return;
-  await loadBatches(cid, guard);
-  if (!guard()) return;
-  $("batch").value = result.id;
-  await Promise.all([refreshBatch(result.id, guard, report), stats()]);
+  $("new-batch-box").open = false;
+  await Promise.all([loadBatches(cid, guard, report, result.id), stats()]);
+  if (guard()) notice("复习手册任务已提交，正在后台排队生成。");
 });
 
 bind("batch", "change", select => refreshBatch(select.value, viewGuard(), report));
@@ -404,15 +508,18 @@ bind("download", "click", async button => {
   finally { if (active()) button.disabled = false; }
 });
 
-bind("build-kb", "click", async () => {
+async function handleBuildKb() {
   const cid = course, guard = viewGuard();
-  const materials = chosen();
+  const picked = chosen();
   notice("正在读取并整理所选课件…");
-  const built = await buildBase(cid, materials);
+  const built = await buildBase(cid, picked);
   if (!guard()) return;
+  setActiveTab("study");
   await Promise.all([loadBases(cid, guard, built.id), stats()]);
-  if (guard()) notice("知识库已就绪。");
-});
+  if (guard()) notice("知识库已就绪，现在可以直接提问。");
+}
+bind("build-kb", "click", handleBuildKb);
+bind("go-build-kb", "click", handleBuildKb);
 
 bind("kb", "change", () => selectBase(viewGuard()));
 bind("ask-form", "submit", async form => {
@@ -423,3 +530,12 @@ bind("ask-form", "submit", async form => {
   await ask(question, guard);
   if (guard()) await stats();
 });
+
+window.addEventListener("storage", event => {
+  if (event.key === AUTH_SYNC_KEY) void restoreSession();
+});
+
+void (async () => {
+  await loadAuthConfig();
+  await restoreSession();
+})();

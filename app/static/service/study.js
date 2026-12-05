@@ -2,12 +2,20 @@ import { $, choices, item, when } from "./dom.js";
 import { json, readEvents, request } from "./api.js";
 
 let asking;
+let stoppedByUser = false;
 let currentBases = new Map();
 let selection = 0;
+
+function summaryOf(base) {
+  if (!base) return "";
+  return base.sources.map(ref => `${ref.name} v${ref.revision}`).join("；") +
+    (base.counts.failures?.length ? `（${base.counts.failures.length} 份未能提取）` : "");
+}
 
 export function resetStudy() {
   asking?.abort();
   asking = undefined;
+  stoppedByUser = false;
   selection++;
   currentBases = new Map();
   $("kb").replaceChildren();
@@ -17,14 +25,26 @@ export function resetStudy() {
   $("sources").replaceChildren();
   $("history").replaceChildren();
   $("ask").disabled = true;
+  $("stop-ask").hidden = true;
 }
 
 export async function loadBases(courseId, guard, selected = "") {
+  const prev = $("kb").value;
   const rows = await json(`/courses/${courseId}/knowledge-bases`);
   if (!guard()) return;
   currentBases = new Map(rows.map(row => [row.id, row]));
   choices($("kb"), rows, "请选择知识库", row =>
     when(row.created_at) + " · " + `${row.counts.pages} 页`);
+  if (asking && prev && currentBases.has(prev)) {
+    $("kb").value = prev;
+    $("kb-summary").textContent = summaryOf(currentBases.get(prev));
+    return;
+  }
+  if (!selected && prev && currentBases.has(prev)) {
+    $("kb").value = prev;
+    $("kb-summary").textContent = summaryOf(currentBases.get(prev));
+    return;
+  }
   if (selected && currentBases.has(selected)) $("kb").value = selected;
   if (!$("kb").value && rows.length) $("kb").value = rows[0].id;
   await selectBase(guard);
@@ -35,16 +55,15 @@ export async function selectBase(guard) {
   const n = ++selection;
   asking?.abort();
   asking = undefined;
+  stoppedByUser = false;
   const base = currentBases.get(id);
   $("answer").textContent = base ? "可以开始提问。" : "选择知识库后即可提问。";
   $("answer").classList.remove("error");
   $("sources").replaceChildren();
   $("history").replaceChildren();
   $("ask").disabled = !base;
-  $("kb-summary").textContent = base
-    ? base.sources.map(ref => `${ref.name} v${ref.revision}`).join("；") +
-      (base.counts.failures?.length ? `（${base.counts.failures.length} 份未能提取）` : "")
-    : "";
+  $("stop-ask").hidden = true;
+  $("kb-summary").textContent = summaryOf(base);
   if (base) await history(id, () => guard() && selection === n);
 }
 
@@ -69,14 +88,31 @@ export async function buildBase(courseId, materials) {
   return json(`/courses/${courseId}/knowledge-bases`, { method: "POST", body: { materials } });
 }
 
+export function stopAsk() {
+  if (!asking) return;
+  stoppedByUser = true;
+  asking.abort();
+}
+
 export async function ask(question, guard) {
   const id = $("kb").value;
   if (!id) return;
+  const runSelection = selection;
   const controller = new AbortController();
   asking?.abort();
   asking = controller;
+  stoppedByUser = false;
   const active = () => guard() && asking === controller && $("kb").value === id;
+  const finishControls = () => {
+    if (asking === controller) asking = undefined;
+    stoppedByUser = false;
+    if (guard() && $("kb").value === id && selection === runSelection) {
+      $("ask").disabled = false;
+      $("stop-ask").hidden = true;
+    }
+  };
   $("ask").disabled = true;
+  $("stop-ask").hidden = false;
   $("answer").classList.remove("error");
   $("answer").textContent = "正在检索课件…";
   $("sources").replaceChildren();
@@ -103,17 +139,25 @@ export async function ask(question, guard) {
         $("answer").textContent = text ? text + "\n\n" + event.message : event.message;
       } else if (event.type === "done") {
         completed = true;
+        finishControls();
       }
     });
-    if (!active()) return;
-    if (!failed && !completed) throw new Error("回答连接中断，请重试。");
-    if (completed) await history(id, active);
-  } catch (error) {
-    if (error.name !== "AbortError" && active()) throw error;
-  } finally {
-    if (active()) {
-      asking = undefined;
-      $("ask").disabled = false;
+    if (completed) {
+      finishControls();
+      await history(id, () => guard() && $("kb").value === id && selection === runSelection);
+      return;
     }
+    if (!active()) return;
+    if (!failed) throw new Error("回答连接中断，请重试。");
+  } catch (error) {
+    if (error.name === "AbortError") {
+      if (!completed && stoppedByUser && active()) {
+        $("answer").textContent = text ? text + "\n\n（已手动停止生成）" : "已手动停止生成。";
+      }
+    } else if (active()) {
+      throw error;
+    }
+  } finally {
+    finishControls();
   }
 }
