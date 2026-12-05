@@ -170,7 +170,8 @@ async function refreshModelSettings(expected = session) {
 }
 
 function paintSelectionSummary() {
-  const picked = materials.filter(row => row.kind === "courseware" && selected.has(row.id));
+  const byId = new Map(materials.filter(row => row.kind === "courseware").map(row => [row.id, row]));
+  const picked = [...selected].map(id => byId.get(id)).filter(Boolean);
   const count = picked.length;
   $("selection-bar").hidden = count === 0;
   const names = picked.slice(0, 3).map(r => `${r.name} v${r.revision}`).join("、");
@@ -338,6 +339,7 @@ $("tab-signup").addEventListener("click", () => { authGen++; notice(""); setAuth
 $("open-settings").addEventListener("click", openSettingsDialog);
 $("banner-settings").addEventListener("click", openSettingsDialog);
 $("close-settings").addEventListener("click", closeSettingsDialog);
+$("settings-dialog").addEventListener("close", () => { $("model-form").elements.api_key.value = ""; });
 $("toggle-new-course").addEventListener("click", () => {
   const form = $("course-form");
   form.hidden = !form.hidden;
@@ -436,6 +438,7 @@ bind("model-form", "submit", async form => {
   if (session !== expected) return;
   form.elements.api_key.value = "";
   await refreshModelSettings(expected);
+  if (session !== expected) return;
   closeSettingsDialog();
   notice("个人 API Key 已加密保存。");
 });

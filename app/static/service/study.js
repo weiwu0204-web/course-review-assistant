@@ -35,6 +35,11 @@ export async function loadBases(courseId, guard, selected = "") {
   currentBases = new Map(rows.map(row => [row.id, row]));
   choices($("kb"), rows, "请选择知识库", row =>
     when(row.created_at) + " · " + `${row.counts.pages} 页`);
+  if (asking && prev && currentBases.has(prev)) {
+    $("kb").value = prev;
+    $("kb-summary").textContent = summaryOf(currentBases.get(prev));
+    return;
+  }
   if (!selected && prev && currentBases.has(prev)) {
     $("kb").value = prev;
     $("kb-summary").textContent = summaryOf(currentBases.get(prev));
@@ -92,11 +97,20 @@ export function stopAsk() {
 export async function ask(question, guard) {
   const id = $("kb").value;
   if (!id) return;
+  const runSelection = selection;
   const controller = new AbortController();
   asking?.abort();
   asking = controller;
   stoppedByUser = false;
   const active = () => guard() && asking === controller && $("kb").value === id;
+  const finishControls = () => {
+    if (asking === controller) asking = undefined;
+    stoppedByUser = false;
+    if (guard() && $("kb").value === id && selection === runSelection) {
+      $("ask").disabled = false;
+      $("stop-ask").hidden = true;
+    }
+  };
   $("ask").disabled = true;
   $("stop-ask").hidden = false;
   $("answer").classList.remove("error");
@@ -125,25 +139,25 @@ export async function ask(question, guard) {
         $("answer").textContent = text ? text + "\n\n" + event.message : event.message;
       } else if (event.type === "done") {
         completed = true;
+        finishControls();
       }
     });
+    if (completed) {
+      finishControls();
+      await history(id, () => guard() && $("kb").value === id && selection === runSelection);
+      return;
+    }
     if (!active()) return;
-    if (!failed && !completed) throw new Error("回答连接中断，请重试。");
-    if (completed) await history(id, active);
+    if (!failed) throw new Error("回答连接中断，请重试。");
   } catch (error) {
     if (error.name === "AbortError") {
-      if (stoppedByUser && active()) {
+      if (!completed && stoppedByUser && active()) {
         $("answer").textContent = text ? text + "\n\n（已手动停止生成）" : "已手动停止生成。";
       }
     } else if (active()) {
       throw error;
     }
   } finally {
-    if (active()) {
-      asking = undefined;
-      stoppedByUser = false;
-      $("ask").disabled = false;
-      $("stop-ask").hidden = true;
-    }
+    finishControls();
   }
 }

@@ -1,5 +1,17 @@
 const ROOT = "/api/v1";
 
+export function parseRetryAfter(header, nowMs = Date.now()) {
+  if (!header) return null;
+  const raw = header.trim();
+  if (/^\d+$/.test(raw)) {
+    const secs = Number(raw);
+    return Number.isSafeInteger(secs) ? secs : null;
+  }
+  const ts = Date.parse(raw);
+  if (Number.isNaN(ts)) return null;
+  return Math.max(0, Math.ceil((ts - nowMs) / 1000));
+}
+
 export class ApiError extends Error {
   constructor(status, detail, retryAfter = null) {
     super(detail);
@@ -23,9 +35,10 @@ export async function request(path, { method = "GET", body, idempotencyKey, sign
     let detail = typeof error.detail === "string"
       ? error.detail
       : "请求未完成，请检查输入后重试。";
-    const retryHeader = response.headers.get("Retry-After");
-    const retryAfter = retryHeader && /^\d+$/.test(retryHeader.trim()) ? Number(retryHeader.trim()) : null;
-    if (response.status === 429 && retryAfter) detail = `${detail}（请 ${retryAfter} 秒后再试）`;
+    const retryAfter = parseRetryAfter(response.headers.get("Retry-After"));
+    if (response.status === 429 && retryAfter !== null) {
+      detail = retryAfter > 0 ? `${detail}（请 ${retryAfter} 秒后再试）` : `${detail}（请稍后重试）`;
+    }
     throw new ApiError(response.status, detail, retryAfter);
   }
   return response;

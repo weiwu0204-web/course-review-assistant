@@ -7,9 +7,12 @@ const statusLabel = {
 };
 let timer;
 let sequence = 0;
+let listSeq = 0;
+let detailAbort = null;
 let previousRequest;
 let handbookVisible = false;
 let pendingPoll = null;
+const batchMeta = new Map();
 
 function canPoll() {
   return handbookVisible && !document.hidden;
@@ -47,10 +50,17 @@ function paint(batch) {
   $("retry-batch").disabled = !jobs.some(job => job.status === "failed");
   $("cancel-batch").disabled = !inProgress;
   $("download").disabled = !!inProgress || !jobs.some(job => job.status === "done");
+  if (batch) {
+    const done = jobs.filter(j => j.status === "done").length;
+    const meta = batchMeta.get(batch.id);
+    const opt = [...$("batch").options].find(o => o.value === batch.id);
+    if (opt && meta) {
+      opt.textContent = `${when(meta.created_at)} · ${statusLabel[batch.status] ?? batch.status}（${done}/${jobs.length}）`;
+    }
+  }
 }
 
-export function setHandbookVisible(visible) {
-  handbookVisible = !!visible;
+function resumePollIfNeeded() {
   if (!canPoll()) {
     clearTimeout(timer);
     return;
@@ -61,28 +71,33 @@ export function setHandbookVisible(visible) {
   }
 }
 
-document.addEventListener("visibilitychange", () => {
-  if (!canPoll()) {
-    clearTimeout(timer);
-  } else if (pendingPoll) {
-    const { batchId, guard, report } = pendingPoll;
-    if (guard() && $("batch").value === batchId) void refreshBatch(batchId, guard, report);
-  }
-});
+export function setHandbookVisible(visible) {
+  handbookVisible = !!visible;
+  resumePollIfNeeded();
+}
+
+document.addEventListener("visibilitychange", resumePollIfNeeded);
 
 export function resetBatch() {
   clearTimeout(timer);
+  detailAbort?.abort();
+  detailAbort = null;
   sequence++;
+  listSeq++;
   previousRequest = undefined;
   pendingPoll = null;
+  batchMeta.clear();
   $("batch").replaceChildren();
   paint();
 }
 
 export async function loadBatches(courseId, guard, report, preferred = "") {
+  const call = ++listSeq;
+  const rows = await json(`/courses/${courseId}/batches?limit=100`);
+  if (!guard() || call !== listSeq) return;
   const prev = $("batch").value;
-  const rows = await json(`/courses/${courseId}/batches?limit=50`);
-  if (!guard()) return;
+  batchMeta.clear();
+  for (const row of rows) batchMeta.set(row.id, row);
   choices($("batch"), rows, "请选择任务", row =>
     `${when(row.created_at)} · ${statusLabel[row.status] ?? row.status}（${row.done_count}/${row.job_count}）`);
   const target = preferred && rows.some(r => r.id === preferred)
@@ -95,21 +110,28 @@ export async function loadBatches(courseId, guard, report, preferred = "") {
 
 export async function refreshBatch(batchId, guard, report) {
   clearTimeout(timer);
+  detailAbort?.abort();
+  detailAbort = null;
   const call = ++sequence;
   if (!batchId) { pendingPoll = null; paint(); return; }
+  if (pendingPoll?.batchId !== batchId) paint();
+  pendingPoll = { batchId, guard, report };
+  const controller = new AbortController();
+  detailAbort = controller;
   const active = () => guard() && $("batch").value === batchId && sequence === call;
   try {
-    const result = await json("/batches/" + batchId);
+    const result = await json("/batches/" + batchId, { signal: controller.signal });
     if (!active()) return;
     paint(result);
     if (["queued", "running"].includes(result.status)) {
-      pendingPoll = { batchId, guard, report };
       if (canPoll()) timer = setTimeout(() => void refreshBatch(batchId, guard, report), 1250);
     } else {
       pendingPoll = null;
     }
   } catch (error) {
-    if (active()) report(error);
+    if (error.name !== "AbortError" && active()) report(error);
+  } finally {
+    if (detailAbort === controller) detailAbort = null;
   }
 }
 
