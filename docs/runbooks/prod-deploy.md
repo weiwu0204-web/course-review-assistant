@@ -24,6 +24,7 @@ sudo mkdir -p /var/www/certbot /etc/letsencrypt
 ```bash
 git clone https://github.com/weiwu0204-web/course-review-assistant.git
 cd course-review-assistant
+# 生产环境应确保已合入 main（或显式检出已审查的发布提交/标签）
 cp .service.env.example .service.env
 ```
 编辑 `.service.env`（所有密钥可用 `openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 24` 生成，**严禁提交进 Git**）：
@@ -44,24 +45,25 @@ PPT_SERVICE_TRUSTED_PROXY_HOPS=1
 ```
 *(若希望零成本纯演示，可将 `PPT_SERVICE_GENERATOR=demo`；建议配合 `invite` 模式防止公网刷库。)*
 
-## 4. 第一阶段：HTTP 引导启动并申请免费 HTTPS 证书
+## 4. 第一阶段：仅启动 80 端口 ACME 引导 Nginx 并申请免费 HTTPS 证书
+引导模板**不代理任何明文业务流量**，仅放行 `/.well-known/acme-challenge/`：
 ```bash
 PPT_SERVICE_NGINX_TEMPLATE=./nginx/http-bootstrap.conf.template \
   docker compose --env-file .service.env -p ppt-review-prod \
-  -f deploy/compose.yaml -f deploy/compose.prod.yaml up -d --build
+  -f deploy/compose.yaml -f deploy/compose.prod.yaml up -d --no-deps nginx
 ```
-等待容器就绪后，用 Certbot 一次性为主域名与 `www` 签发免费证书：
+用 Certbot 一次性为主域名与 `www` 签发免费证书：
 ```bash
 sudo certbot certonly --webroot -w /var/www/certbot \
   -d 你的主域名 -d www.你的主域名 \
   --email 你的邮箱 --agree-tos --no-eff-email
 ```
 
-## 5. 第二阶段：切换正式 HTTPS 双 API 负载均衡
-证书签发成功后，默认模板即为 `./nginx/https-lb.conf.template`，直接重建 `nginx` 容器生效：
+## 5. 第二阶段：构建并启动双 API 负载均衡与正式 HTTPS 入口
+证书签发成功后，默认模板即为 `./nginx/https-lb.conf.template`，启动全套服务并重建 `nginx`：
 ```bash
 docker compose --env-file .service.env -p ppt-review-prod \
-  -f deploy/compose.yaml -f deploy/compose.prod.yaml up -d --force-recreate nginx
+  -f deploy/compose.yaml -f deploy/compose.prod.yaml up -d --build --force-recreate nginx api api2 worker
 ```
 创建首个演示账号（可选）：
 ```bash
@@ -70,17 +72,39 @@ docker compose --env-file .service.env -p ppt-review-prod \
   python -m scripts.service_admin create-user alice
 ```
 
-## 6. 验收与单节点故障摘除演练
-1. 浏览器访问 `https://你的主域名`：确认地址栏显示 HTTPS 绿锁，且 `http://` 与 `https://www.` 均自动 301 跳转至 `https://你的主域名`。
-2. 就绪与巡检自检：
+## 6. 验收、证书自动续期与单节点故障摘除演练
+1. **HTTPS 与安全边界验收**：
+   - 访问 `https://你的主域名` 确认出现绿锁；`http://` 与 `https://www.` 均自动 301 跳转至 `https://你的主域名`。
+   - 直接访问裸 IP 的 `http://<公网IP>` 与 `https://<公网IP>` 均被 `default_server` 拒绝连接。
+2. **就绪与巡检自检**：
    ```bash
    curl -fsS https://你的主域名/health/ready
    docker compose --env-file .service.env -p ppt-review-prod \
      -f deploy/compose.yaml -f deploy/compose.prod.yaml exec api \
      python -m scripts.service_admin inspect-jobs
    ```
-3. **负载均衡与故障摘除演练**：手动停止 `api` 容器（`docker compose ... stop api`），刷新网页并登录/查看课程，确认 Nginx 自动将流量切至 `api2` 无报错；再执行 `docker compose ... start api` 恢复双节点。
-4. **证书自动续期**：在 `sudo crontab -e` 中加入：
-   ```cron
-   0 4 * * * certbot renew --quiet --deploy-hook "docker compose --env-file /root/course-review-assistant/.service.env -p ppt-review-prod -f /root/course-review-assistant/deploy/compose.yaml -f /root/course-review-assistant/deploy/compose.prod.yaml exec -T nginx nginx -s reload"
+3. **单节点故障摘除与动态重建演练**（验证 Nginx 动态 DNS `resolve` 与被动摘除）：
+   ```bash
+   # 停止 api，仅剩 api2 提供服务
+   docker compose --env-file .service.env -p ppt-review-prod \
+     -f deploy/compose.yaml -f deploy/compose.prod.yaml stop api
+   curl -fsS https://你的主域名/health/ready
+
+   # 重建 api（模拟换 IP），确认双节点恢复
+   docker compose --env-file .service.env -p ppt-review-prod \
+     -f deploy/compose.yaml -f deploy/compose.prod.yaml up -d --force-recreate --no-deps api
+   curl -fsS https://你的主域名/health/ready
+   ```
+4. **配置 Certbot 标准续期钩子**（由系统 `certbot.timer` 自动触发，自动适配当前部署路径）：
+   ```bash
+   DEPLOY_DIR="$(pwd)"
+   sudo tee /etc/letsencrypt/renewal-hooks/deploy/reload-ppt-nginx.sh >/dev/null <<EOF
+   #!/usr/bin/env bash
+   set -euo pipefail
+   COMPOSE=(docker compose --env-file "${DEPLOY_DIR}/.service.env" -p ppt-review-prod -f "${DEPLOY_DIR}/deploy/compose.yaml" -f "${DEPLOY_DIR}/deploy/compose.prod.yaml")
+   "\${COMPOSE[@]}" exec -T nginx nginx -t
+   "\${COMPOSE[@]}" exec -T nginx nginx -s reload
+   EOF
+   sudo chmod +x /etc/letsencrypt/renewal-hooks/deploy/reload-ppt-nginx.sh
+   sudo certbot renew --dry-run
    ```

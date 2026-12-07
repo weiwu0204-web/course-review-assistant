@@ -1,9 +1,19 @@
 # Production HTTPS reverse proxy + dual-instance load balancer for PPT Review Assistant.
 
+resolver 127.0.0.11 valid=10s ipv6=off;
+
 upstream api_pool {
-    server api:8000 max_fails=2 fail_timeout=10s;
-    server api2:8000 max_fails=2 fail_timeout=10s;
+    zone api_pool 64k;
+    server api:8000 max_fails=2 fail_timeout=10s resolve;
+    server api2:8000 max_fails=2 fail_timeout=10s resolve;
     keepalive 16;
+}
+
+server {
+    listen 80 default_server;
+    server_name _;
+    server_tokens off;
+    return 444;
 }
 
 server {
@@ -22,6 +32,12 @@ server {
 }
 
 server {
+    listen 443 ssl default_server;
+    server_name _;
+    ssl_reject_handshake on;
+}
+
+server {
     listen 443 ssl;
     http2 on;
     server_name www.${PPT_SERVICE_DOMAIN};
@@ -33,6 +49,7 @@ server {
     ssl_session_cache shared:SSL:10m;
     ssl_session_timeout 10m;
 
+    add_header Strict-Transport-Security "max-age=31536000" always;
     return 301 https://${PPT_SERVICE_DOMAIN}$request_uri;
 }
 
