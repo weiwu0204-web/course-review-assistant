@@ -39,7 +39,12 @@ def test_same_origin_vendor_whitelist_and_csp(tmp_path):
         with TestClient(app) as client:
             home = client.get("/")
             assert home.status_code == 200
-            assert "script-src 'self'" in home.headers.get("content-security-policy", "")
+            csp = home.headers.get("content-security-policy", "")
+            directives = {
+                part.split()[0]: " ".join(part.split()[1:])
+                for part in (p.strip() for p in csp.split(";")) if part
+            }
+            assert directives.get("script-src") == "'self'"
             assert "/assets/vendor/marked.min.js" in home.text
             assert "/assets/vendor/purify.min.js" in home.text
 
@@ -68,18 +73,24 @@ def test_workspace_exposes_markdown_preview_scope_and_citation_split(tmp_path):
             assert 'id="preview-batch"' in html
             assert 'id="handbook-preview-box"' in html
             assert 'id="handbook-preview"' in html
+            assert 'class="answer md-body top-gap"' in html
 
             md_res = client.get("/assets/markdown.js")
             assert md_res.status_code == 200
             assert "sanitizeMarkdownHtml" in md_res.text
             assert "renderMarkdown" in md_res.text
+            assert '"id"' in md_res.text
+            assert '"name"' in md_res.text
+            assert '"img"' in md_res.text
 
             study_js = client.get("/assets/study.js").text
             handbook_js = client.get("/assets/handbook.js").text
             assert "kb-scope" in study_js
+            assert "scopeBaseId" in study_js
             assert "citation-status" in study_js
             assert "renderMarkdown" in study_js
             assert "previewBatch" in handbook_js
+            assert "currentBatchReady" in handbook_js
             assert "renderMarkdown" in handbook_js
     finally:
         db.close()
