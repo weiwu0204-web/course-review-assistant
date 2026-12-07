@@ -1,0 +1,24 @@
+# Stage-1 bootstrap config ONLY for Let's Encrypt HTTP-01 certificate issuance.
+# Never proxy plaintext application traffic before TLS is active.
+
+server {
+    listen 80 default_server;
+    server_name _;
+    server_tokens off;
+    return 444;
+}
+
+server {
+    listen 80;
+    server_name ${PPT_SERVICE_DOMAIN} www.${PPT_SERVICE_DOMAIN};
+    server_tokens off;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        default_type "text/plain";
+    }
+
+    location / {
+        return 403;
+    }
+}

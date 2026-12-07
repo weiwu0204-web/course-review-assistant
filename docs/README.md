@@ -57,6 +57,7 @@ verified: 651a9a6
 | [008 课程工作台重组与按课程任务查询规格](specs/008-course-workspace-ux/spec.md) · [澄清](specs/008-course-workspace-ux/clarify.md) · [方案](specs/008-course-workspace-ux/design.md) · [任务](specs/008-course-workspace-ux/tasks.md) · [审查](specs/008-course-workspace-ux/review.md) | `current` | 三视图工作台、原生设置弹窗、共享选材条、`GET /courses/{id}/batches` 聚合查询与轮询/429 体验 |
 | [009 在线阅读、手册预览与范围筛选规格](specs/009-reading-preview-scope/spec.md) · [澄清](specs/009-reading-preview-scope/clarify.md) · [方案](specs/009-reading-preview-scope/design.md) · [任务](specs/009-reading-preview-scope/tasks.md) · [审查](specs/009-reading-preview-scope/review.md) | `current` | 同源 vendor 白名单、安全 Markdown 渲染、手册在线预览、知识库 `scope` 筛选与 90 秒演示路径 |
 | [服务版启动与回滚手册](runbooks/service-preview.md) | `current` | Docker Compose 启动、增量迁移与镜像快速回滚步骤 |
+| [公网生产部署手册（Nginx 负载均衡 + HTTPS）](runbooks/prod-deploy.md) | `current` | Ubuntu 24.04 双 API 负载均衡、Certbot 免费 HTTPS 与单节点故障摘除演练 |
 | [服务版验收记录](runbooks/service-verification.md) | `current` | 隔离 MySQL / SeaweedFS / 跨进程故障恢复 / 浏览器与回滚实测记录 |
 | [评测语料与复现说明](../eval/README.md) | `current` | 私有语料脱敏边界、评测脚本用法与历史实测指标汇总 |
 
