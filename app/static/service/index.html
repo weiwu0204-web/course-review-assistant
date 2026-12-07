@@ -4,8 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>复习助手</title>
-  <link rel="stylesheet" href="/assets/workspace.css?v=0.6">
-  <script type="module" src="/assets/workspace.js?v=0.6"></script>
+  <link rel="stylesheet" href="/assets/workspace.css?v=0.7">
+  <script src="/assets/vendor/marked.min.js" defer></script>
+  <script src="/assets/vendor/purify.min.js" defer></script>
+  <script type="module" src="/assets/workspace.js?v=0.7"></script>
 </head>
 <body>
   <header class="site-header">
@@ -135,11 +137,19 @@
                 <button id="refresh-batch" class="secondary" type="button" disabled>刷新进度</button>
                 <button id="retry-batch" class="secondary" type="button" disabled>重试失败项</button>
                 <button id="cancel-batch" class="secondary" type="button" disabled>取消</button>
+                <button id="preview-batch" class="secondary" type="button" disabled>在线预览</button>
                 <button id="download" type="button" disabled>下载 Markdown</button>
               </div>
             </div>
             <label class="top-gap">选择任务<select id="batch"><option value="">请选择任务</option></select></label>
             <ol id="jobs" class="items"></ol>
+          </section>
+          <section id="handbook-preview-box" class="panel" hidden>
+            <div class="section-header">
+              <div><h2>复习手册在线预览</h2><p class="muted">可与上方章节术语遗漏清单对照阅读。</p></div>
+              <button id="close-preview" class="secondary" type="button">关闭预览</button>
+            </div>
+            <article id="handbook-preview" class="md-body top-gap"></article>
           </section>
         </section>
 
@@ -154,6 +164,7 @@
             </div>
             <div class="row top-gap">
               <label>当前知识库<select id="kb"></select></label>
+              <label>检索范围<select id="kb-scope"><option value="">全部课件</option></select></label>
             </div>
             <p id="kb-summary" class="muted"></p>
             <form id="ask-form" class="stack">
@@ -170,7 +181,11 @@
               <div id="answer" role="status" class="answer">选择知识库后即可提问。</div>
             </section>
             <div class="stack">
-              <section class="panel"><h3>参考课件与引用核验</h3><ul id="sources" class="items"></ul></section>
+              <section class="panel">
+                <h3>参考课件与引用核验</h3>
+                <p id="citation-status" class="citation-pill" hidden></p>
+                <ul id="sources" class="items"></ul>
+              </section>
               <section class="panel"><h3>问答记录</h3><ul id="history" class="items"></ul></section>
             </div>
           </div>

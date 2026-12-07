@@ -52,7 +52,8 @@ def test_same_origin_vendor_whitelist_and_csp(tmp_path):
                 assert len(res.content) > 1000
 
             assert client.get("/assets/vendor/not-allowed.js").status_code == 404
-            assert client.get("/assets/vendor/..%2Findex.html").status_code == 404
+            assert client.get("/assets/vendor/sub/marked.min.js").status_code == 404
+            assert client.get("/assets/vendor/..%2Fdesktop%2Fui.js").status_code == 404
     finally:
         db.close()
 
@@ -109,7 +110,8 @@ def test_partial_batch_markdown_download_for_online_preview(tmp_path):
 
             # 第 1 节完成并写入对象存储，第 2 节失败 -> 部分完成仍可在线预览
             md_bytes = "## 第一章 进程与线程\n\n- 进程是资源分配的基本单位\n".encode("utf-8")
-            result_key = f"results/{batch['id']}/1.md"
+            job1_id = batch["jobs"][0]["id"]
+            result_key = f"results/{batch['id']}/{job1_id}"
             store.put(result_key, BytesIO(md_bytes), len(md_bytes))
             with db.engine.begin() as conn:
                 conn.execute(update(jobs).where(jobs.c.batch_id == batch["id"], jobs.c.position == 1).values(

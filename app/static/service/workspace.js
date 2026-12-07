@@ -1,7 +1,7 @@
 import { $, choices, option } from "./dom.js";
 import { ApiError, json } from "./api.js";
 import {
-  changeBatch, download, loadBatches, refreshBatch, resetBatch, setHandbookVisible, submitBatch,
+  changeBatch, closePreview, download, loadBatches, previewBatch, refreshBatch, resetBatch, setHandbookVisible, submitBatch,
 } from "./handbook.js";
 import { ask, buildBase, loadBases, resetStudy, selectBase, stopAsk } from "./study.js";
 
@@ -118,7 +118,7 @@ function bind(id, eventName, work) {
       if (session === activeSession) report(error);
     } finally {
       if (control && session === activeSession &&
-          !["ask", "refresh-batch", "download", "retry-batch", "cancel-batch"].includes(control.id)) {
+          !["ask", "refresh-batch", "preview-batch", "download", "retry-batch", "cancel-batch"].includes(control.id)) {
         control.disabled = false;
       }
     }
@@ -501,6 +501,13 @@ for (const [id, action] of [["retry-batch", "retry"], ["cancel-batch", "cancel"]
     finally { if (guard() && $("batch").value === batch) await refreshBatch(batch, guard, report); }
   });
 }
+bind("preview-batch", "click", async button => {
+  const batch = $("batch").value, guard = viewGuard();
+  const active = () => guard() && $("batch").value === batch;
+  try { await previewBatch(batch, active); }
+  finally { if (active()) button.disabled = false; }
+});
+$("close-preview").addEventListener("click", closePreview);
 bind("download", "click", async button => {
   const batch = $("batch").value, guard = viewGuard();
   const active = () => guard() && $("batch").value === batch;

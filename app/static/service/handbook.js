@@ -1,5 +1,6 @@
 import { $, choices, item, when } from "./dom.js";
 import { json, request } from "./api.js";
+import { renderMarkdown } from "./markdown.js";
 
 const statusLabel = {
   queued: "排队中", running: "生成中", done: "已完成", failed: "失败",
@@ -8,7 +9,9 @@ const statusLabel = {
 let timer;
 let sequence = 0;
 let listSeq = 0;
+let previewSeq = 0;
 let detailAbort = null;
+let previewAbort = null;
 let previousRequest;
 let handbookVisible = false;
 let pendingPoll = null;
@@ -49,7 +52,10 @@ function paint(batch) {
   $("refresh-batch").disabled = !batch;
   $("retry-batch").disabled = !jobs.some(job => job.status === "failed");
   $("cancel-batch").disabled = !inProgress;
-  $("download").disabled = !!inProgress || !jobs.some(job => job.status === "done");
+  const ready = !inProgress && jobs.some(job => job.status === "done");
+  $("preview-batch").disabled = !ready;
+  $("download").disabled = !ready;
+  if (!ready) closePreview();
   if (batch) {
     const done = jobs.filter(j => j.status === "done").length;
     const meta = batchMeta.get(batch.id);
@@ -78,10 +84,44 @@ export function setHandbookVisible(visible) {
 
 document.addEventListener("visibilitychange", resumePollIfNeeded);
 
+export function closePreview() {
+  previewAbort?.abort();
+  previewAbort = null;
+  previewSeq++;
+  $("handbook-preview-box").hidden = true;
+  $("handbook-preview").replaceChildren();
+}
+
+export async function previewBatch(batchId, guard) {
+  if (!batchId) return;
+  previewAbort?.abort();
+  const controller = new AbortController();
+  previewAbort = controller;
+  const call = ++previewSeq;
+  const active = () => guard() && $("batch").value === batchId && previewSeq === call;
+  $("handbook-preview-box").hidden = false;
+  $("handbook-preview").textContent = "正在加载复习手册预览…";
+  try {
+    const response = await request(`/batches/${batchId}/download`, { signal: controller.signal });
+    const text = await response.text();
+    if (!active()) return;
+    renderMarkdown($("handbook-preview"), text);
+    $("handbook-preview-box").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (error) {
+    if (error.name !== "AbortError" && active()) {
+      closePreview();
+      throw error;
+    }
+  } finally {
+    if (previewAbort === controller) previewAbort = null;
+  }
+}
+
 export function resetBatch() {
   clearTimeout(timer);
   detailAbort?.abort();
   detailAbort = null;
+  closePreview();
   sequence++;
   listSeq++;
   previousRequest = undefined;
@@ -113,8 +153,8 @@ export async function refreshBatch(batchId, guard, report) {
   detailAbort?.abort();
   detailAbort = null;
   const call = ++sequence;
-  if (!batchId) { pendingPoll = null; paint(); return; }
-  if (pendingPoll?.batchId !== batchId) paint();
+  if (!batchId) { pendingPoll = null; closePreview(); paint(); return; }
+  if (pendingPoll?.batchId !== batchId) { closePreview(); paint(); }
   pendingPoll = { batchId, guard, report };
   const controller = new AbortController();
   detailAbort = controller;

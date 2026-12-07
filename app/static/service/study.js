@@ -1,5 +1,6 @@
-import { $, choices, item, when } from "./dom.js";
+import { $, choices, item, option, when } from "./dom.js";
 import { json, readEvents, request } from "./api.js";
+import { renderMarkdown } from "./markdown.js";
 
 let asking;
 let stoppedByUser = false;
@@ -12,6 +13,18 @@ function summaryOf(base) {
     (base.counts.failures?.length ? `（${base.counts.failures.length} 份未能提取）` : "");
 }
 
+function paintScope(base) {
+  const select = $("kb-scope");
+  const prev = select.value;
+  const sources = base?.sources || [];
+  select.replaceChildren(
+    option("", "全部课件"),
+    ...sources.map(ref => option(ref.name, `${ref.name}（v${ref.revision}）`)),
+  );
+  select.value = sources.some(ref => ref.name === prev) ? prev : "";
+  select.disabled = !base;
+}
+
 export function resetStudy() {
   asking?.abort();
   asking = undefined;
@@ -19,9 +32,12 @@ export function resetStudy() {
   selection++;
   currentBases = new Map();
   $("kb").replaceChildren();
+  paintScope(null);
   $("kb-summary").textContent = "";
+  $("answer").classList.remove("error", "md-body");
   $("answer").textContent = "选择知识库后即可提问。";
-  $("answer").classList.remove("error");
+  $("citation-status").hidden = true;
+  $("citation-status").textContent = "";
   $("sources").replaceChildren();
   $("history").replaceChildren();
   $("ask").disabled = true;
@@ -57,12 +73,15 @@ export async function selectBase(guard) {
   asking = undefined;
   stoppedByUser = false;
   const base = currentBases.get(id);
+  $("answer").classList.remove("error", "md-body");
   $("answer").textContent = base ? "可以开始提问。" : "选择知识库后即可提问。";
-  $("answer").classList.remove("error");
+  $("citation-status").hidden = true;
+  $("citation-status").textContent = "";
   $("sources").replaceChildren();
   $("history").replaceChildren();
   $("ask").disabled = !base;
   $("stop-ask").hidden = true;
+  paintScope(base);
   $("kb-summary").textContent = summaryOf(base);
   if (base) await history(id, () => guard() && selection === n);
 }
@@ -75,9 +94,9 @@ async function history(id, guard) {
     const detail = document.createElement("details");
     const title = document.createElement("summary");
     title.textContent = row.question;
-    const body = document.createElement("p");
-    body.className = "answer";
-    body.textContent = row.answer || "未找到相关内容。";
+    const body = document.createElement("div");
+    body.className = "answer top-gap";
+    renderMarkdown(body, row.answer || "未找到相关内容。");
     detail.append(title, body);
     entry.append(detail);
     return entry;
@@ -113,13 +132,17 @@ export async function ask(question, guard) {
   };
   $("ask").disabled = true;
   $("stop-ask").hidden = false;
-  $("answer").classList.remove("error");
+  $("answer").classList.remove("error", "md-body");
   $("answer").textContent = "正在检索课件…";
+  $("citation-status").hidden = true;
+  $("citation-status").textContent = "";
   $("sources").replaceChildren();
+  const scope = $("kb-scope").value || null;
+  const payload = scope ? { question, scope } : { question };
   let text = "", completed = false, failed = false;
   try {
     const res = await request(`/knowledge-bases/${id}/ask`, {
-      method: "POST", body: { question }, signal: controller.signal,
+      method: "POST", body: payload, signal: controller.signal,
     });
     await readEvents(res, event => {
       if (!active()) return;
@@ -132,13 +155,15 @@ export async function ask(question, guard) {
         $("answer").textContent = text;
       } else if (event.type === "citations" && event.summary) {
         const { supported, total } = event.summary;
-        $("sources").append(item(`引用有原文支持：${supported} / ${total}`));
+        $("citation-status").textContent = `引用核验：${supported} / ${total} 条有原文支持`;
+        $("citation-status").hidden = false;
       } else if (event.type === "error") {
         failed = true;
         $("answer").classList.add("error");
         $("answer").textContent = text ? text + "\n\n" + event.message : event.message;
       } else if (event.type === "done") {
         completed = true;
+        if (text) renderMarkdown($("answer"), text);
         finishControls();
       }
     });
