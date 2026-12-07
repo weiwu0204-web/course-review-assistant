@@ -1,7 +1,10 @@
 const PURIFY_CONFIG = {
   USE_PROFILES: { html: true },
-  FORBID_TAGS: ["style", "form", "input", "button", "textarea", "select", "iframe", "object", "embed"],
-  FORBID_ATTR: ["style"],
+  FORBID_TAGS: [
+    "style", "form", "input", "button", "textarea", "select",
+    "iframe", "object", "embed", "img", "audio", "video", "source", "picture",
+  ],
+  FORBID_ATTR: ["style", "id", "name", "srcset", "poster", "background"],
 };
 
 export function sanitizeMarkdownHtml(raw, markedLib = globalThis.marked, purifyLib = globalThis.DOMPurify) {
@@ -9,8 +12,12 @@ export function sanitizeMarkdownHtml(raw, markedLib = globalThis.marked, purifyL
   if (!markedLib || typeof markedLib.parse !== "function" || !purifyLib || typeof purifyLib.sanitize !== "function") {
     return null;
   }
-  const html = markedLib.parse(text, { gfm: true, breaks: true });
-  return purifyLib.sanitize(html, PURIFY_CONFIG);
+  try {
+    const html = markedLib.parse(text, { gfm: true, breaks: true });
+    return purifyLib.sanitize(html, PURIFY_CONFIG);
+  } catch {
+    return null;
+  }
 }
 
 export function renderMarkdown(element, raw) {

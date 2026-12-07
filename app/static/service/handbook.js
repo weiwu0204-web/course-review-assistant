@@ -14,6 +14,7 @@ let detailAbort = null;
 let previewAbort = null;
 let previousRequest;
 let handbookVisible = false;
+let currentBatchReady = false;
 let pendingPoll = null;
 const batchMeta = new Map();
 
@@ -53,7 +54,8 @@ function paint(batch) {
   $("retry-batch").disabled = !jobs.some(job => job.status === "failed");
   $("cancel-batch").disabled = !inProgress;
   const ready = !inProgress && jobs.some(job => job.status === "done");
-  $("preview-batch").disabled = !ready;
+  currentBatchReady = !!ready;
+  $("preview-batch").disabled = !ready || !!previewAbort;
   $("download").disabled = !ready;
   if (!ready) closePreview();
   if (batch) {
@@ -93,13 +95,15 @@ export function closePreview() {
 }
 
 export async function previewBatch(batchId, guard) {
-  if (!batchId) return;
+  if (!batchId || !currentBatchReady) return;
   previewAbort?.abort();
   const controller = new AbortController();
   previewAbort = controller;
   const call = ++previewSeq;
   const active = () => guard() && $("batch").value === batchId && previewSeq === call;
+  $("preview-batch").disabled = true;
   $("handbook-preview-box").hidden = false;
+  $("handbook-preview").classList.remove("md-body");
   $("handbook-preview").textContent = "正在加载复习手册预览…";
   try {
     const response = await request(`/batches/${batchId}/download`, { signal: controller.signal });
@@ -113,7 +117,10 @@ export async function previewBatch(batchId, guard) {
       throw error;
     }
   } finally {
-    if (previewAbort === controller) previewAbort = null;
+    if (previewAbort === controller) {
+      previewAbort = null;
+      if (guard() && $("batch").value === batchId) $("preview-batch").disabled = !currentBatchReady;
+    }
   }
 }
 

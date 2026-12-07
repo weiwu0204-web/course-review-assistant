@@ -6,6 +6,7 @@ let asking;
 let stoppedByUser = false;
 let currentBases = new Map();
 let selection = 0;
+let scopeBaseId = "";
 
 function summaryOf(base) {
   if (!base) return "";
@@ -15,13 +16,15 @@ function summaryOf(base) {
 
 function paintScope(base) {
   const select = $("kb-scope");
-  const prev = select.value;
+  const sameBase = !!base && base.id === scopeBaseId;
+  const prev = sameBase ? select.value : "";
+  scopeBaseId = base?.id ?? "";
   const sources = base?.sources || [];
   select.replaceChildren(
     option("", "全部课件"),
     ...sources.map(ref => option(ref.name, `${ref.name}（v${ref.revision}）`)),
   );
-  select.value = sources.some(ref => ref.name === prev) ? prev : "";
+  select.value = sameBase && sources.some(ref => ref.name === prev) ? prev : "";
   select.disabled = !base;
 }
 
@@ -52,13 +55,17 @@ export async function loadBases(courseId, guard, selected = "") {
   choices($("kb"), rows, "请选择知识库", row =>
     when(row.created_at) + " · " + `${row.counts.pages} 页`);
   if (asking && prev && currentBases.has(prev)) {
+    const cur = currentBases.get(prev);
     $("kb").value = prev;
-    $("kb-summary").textContent = summaryOf(currentBases.get(prev));
+    $("kb-summary").textContent = summaryOf(cur);
+    paintScope(cur);
     return;
   }
   if (!selected && prev && currentBases.has(prev)) {
+    const cur = currentBases.get(prev);
     $("kb").value = prev;
-    $("kb-summary").textContent = summaryOf(currentBases.get(prev));
+    $("kb-summary").textContent = summaryOf(cur);
+    paintScope(cur);
     return;
   }
   if (selected && currentBases.has(selected)) $("kb").value = selected;

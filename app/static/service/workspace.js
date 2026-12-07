@@ -501,11 +501,9 @@ for (const [id, action] of [["retry-batch", "retry"], ["cancel-batch", "cancel"]
     finally { if (guard() && $("batch").value === batch) await refreshBatch(batch, guard, report); }
   });
 }
-bind("preview-batch", "click", async button => {
+bind("preview-batch", "click", async () => {
   const batch = $("batch").value, guard = viewGuard();
-  const active = () => guard() && $("batch").value === batch;
-  try { await previewBatch(batch, active); }
-  finally { if (active()) button.disabled = false; }
+  await previewBatch(batch, () => guard() && $("batch").value === batch);
 });
 $("close-preview").addEventListener("click", closePreview);
 bind("download", "click", async button => {
