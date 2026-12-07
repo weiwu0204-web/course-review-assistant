@@ -35,6 +35,8 @@ from app.study.service import StudyService
 logger = logging.getLogger(__name__)
 Nonnegative = Annotated[int, Field(ge=0, lt=2**31 - 1)]
 SERVICE_STATIC = Path(__file__).resolve().parents[1] / "static" / "service"
+SERVICE_VENDOR = Path(__file__).resolve().parents[1] / "static" / "vendor"
+_VENDOR_FILES = frozenset({"marked.min.js", "purify.min.js"})
 
 
 class Login(BaseModel):
@@ -418,5 +420,16 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
     # Windows registry often maps .js to text/plain, which browsers reject for ES modules.
     mimetypes.add_type("text/javascript", ".js")
     mimetypes.add_type("text/css", ".css")
+
+    @app.get("/assets/vendor/{filename:path}", include_in_schema=False)
+    def service_vendor(filename: str):
+        if filename not in _VENDOR_FILES:
+            raise ServiceError(404, "资源不存在")
+        return FileResponse(
+            SERVICE_VENDOR / filename,
+            media_type="text/javascript",
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
     app.mount("/assets", StaticFiles(directory=SERVICE_STATIC), name="service-assets")
     return app

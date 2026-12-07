@@ -66,6 +66,19 @@ button:disabled { opacity: .52; cursor: default; }
 .items { margin: 8px 0 0; padding: 0; list-style: none; }
 .items > * { border-bottom: 1px solid #e5ecef; padding: .42rem 0; overflow-wrap: anywhere; }
 .answer { white-space: pre-wrap; overflow-wrap: anywhere; }
+.answer.md-body { white-space: normal; }
+.citation-pill { display: inline-block; background: var(--accent-soft); color: var(--accent); border-radius: 6px; padding: .2rem .55rem; font-weight: 600; font-size: .88rem; }
+.md-body { overflow-wrap: anywhere; line-height: 1.65; }
+.md-body h1, .md-body h2, .md-body h3, .md-body h4 { margin: 1rem 0 .45rem; }
+.md-body h1:first-child, .md-body h2:first-child, .md-body h3:first-child, .md-body p:first-child { margin-top: 0; }
+.md-body ul, .md-body ol { padding-left: 1.35rem; margin: .45rem 0; }
+.md-body code { background: #eaf1f4; padding: .1rem .32rem; border-radius: 4px; font-size: .9em; }
+.md-body pre { background: #182b37; color: #f2f5f7; padding: .75rem .9rem; border-radius: 8px; overflow-x: auto; }
+.md-body pre code { background: transparent; padding: 0; color: inherit; }
+.md-body blockquote { margin: .6rem 0; padding: .35rem .8rem; border-left: 3px solid var(--accent); background: #f5faf9; }
+.md-body table { width: 100%; border-collapse: collapse; margin: .6rem 0; font-size: .92rem; }
+.md-body th, .md-body td { border: 1px solid var(--border); padding: .35rem .55rem; text-align: left; }
+.md-body th { background: #f2f5f7; }
 @media (max-width: 780px) {
   .grid, .study-layout { grid-template-columns: 1fr; }
   .section-header { flex-wrap: wrap; }

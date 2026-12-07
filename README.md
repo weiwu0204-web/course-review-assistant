@@ -49,7 +49,13 @@ flowchart LR
    ```
    打开 `http://127.0.0.1:8010/` 登录体验；升级与镜像回滚步骤见 [服务版启动与回滚手册](docs/runbooks/service-preview.md)，跨进程与故障演练见 [服务版验收记录](docs/runbooks/service-verification.md)。
 
-2. **本地运行完成门禁**：
+2. **90 秒零成本体验路径（演示模式 `demo`，使用合成课件与模型替身，不消耗 API 费用）**：
+   - **就绪自检**：访问 `GET http://127.0.0.1:8010/health/ready` 确认数据库与对象存储就绪，再运行 `python -m scripts.service_admin inspect-jobs` 确认无卡死作业；
+   - **建课与上传**：登录工作台（若配置 `PPT_SERVICE_SIGNUP_MODE=open` 可直接在页面自助注册）→ 新建课程 → 在「资料库」上传合成 `.pptx`/`.pdf` 课件并勾选；
+   - **生成、重试与在线预览**：点击底部联动条「去生成手册」提交任务 → 观察租约队列进度（如需复现单节失败与「重试失败项」可参考 [服务版验收记录](docs/runbooks/service-verification.md) 中的故障演练步骤）→ 完成后点「**在线预览**」对照章节术语覆盖率直接阅读 Markdown 成品；
+   - **限定范围提问与引用核验**：点击「按所选课件建库」→ 切到「课件问答」选择知识库与「检索范围（全部课件 / 单份课件）」提问 → 查看右侧命中原课件页码与引用核验结果。
+
+3. **本地运行完成门禁**：
    ```powershell
    ruff check .
    python -m scripts.check_docs
