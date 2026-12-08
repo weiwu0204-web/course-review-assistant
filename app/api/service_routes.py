@@ -160,6 +160,8 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
         response = await call_next(request)
         if request.url.path.startswith(("/api/v1/", "/assets/")):
             response.headers["Cache-Control"] = "no-store"
+        if request.url.path.startswith("/assets/"):
+            response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 
     @app.exception_handler(RequestValidationError)

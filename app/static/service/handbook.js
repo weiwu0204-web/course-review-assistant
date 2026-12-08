@@ -22,11 +22,15 @@ function canPoll() {
   return handbookVisible && !document.hidden;
 }
 
+function labelOf(status) {
+  return statusLabel[status] || status || "未知状态";
+}
+
 function paint(batch) {
   const jobs = batch?.jobs ?? [];
   const inProgress = batch && ["queued", "running"].includes(batch.status);
   const stateEl = $("batch-state");
-  stateEl.textContent = batch ? `当前状态：${statusLabel[batch.status] ?? batch.status}` : "暂无任务";
+  stateEl.textContent = batch ? `当前状态：${labelOf(batch.status)}` : "暂无任务";
   stateEl.dataset.status = batch?.status || "";
   $("jobs").replaceChildren(...jobs.map(job => {
     const info = job.diagnostics;
@@ -44,7 +48,7 @@ function paint(batch) {
     const badge = document.createElement("span");
     badge.className = "status-pill";
     badge.dataset.status = job.status || "";
-    badge.textContent = statusLabel[job.status] ?? job.status;
+    badge.textContent = labelOf(job.status);
     const text = document.createElement("span");
     text.textContent = `第 ${job.position} 节：${job.name}（v${job.revision}）${coverage}${repairLabel}`;
     row.append(badge, text);

@@ -23,14 +23,20 @@ def test_favicon_ico_and_svg_served_same_origin_with_strict_csp(tmp_path):
             home = client.get("/")
             assert home.status_code == 200
             csp = home.headers.get("content-security-policy", "")
-            assert "img-src 'self'" in csp
-            assert "style-src 'self'" in csp
+            directives = {
+                part.split()[0]: " ".join(part.split()[1:])
+                for part in (p.strip() for p in csp.split(";")) if part
+            }
+            assert directives.get("img-src") == "'self'"
+            assert directives.get("style-src") == "'self'"
+            assert directives.get("script-src") == "'self'"
             assert 'href="/favicon.ico"' in home.text
             assert 'href="/assets/favicon.svg' in home.text
 
             ico = client.get("/favicon.ico")
             assert ico.status_code == 200
             assert "icon" in ico.headers.get("content-type", "")
+            assert "max-age=86400" in ico.headers.get("cache-control", "")
             assert ico.headers.get("x-content-type-options") == "nosniff"
             # 标准 ICO 头：\x00\x00\x01\x00 + 2 张图层（16px & 32px）
             assert ico.content[:6] == b"\x00\x00\x01\x00\x02\x00"
@@ -38,6 +44,8 @@ def test_favicon_ico_and_svg_served_same_origin_with_strict_csp(tmp_path):
             svg = client.get("/assets/favicon.svg")
             assert svg.status_code == 200
             assert "image/svg+xml" in svg.headers.get("content-type", "")
+            assert "no-store" in svg.headers.get("cache-control", "")
+            assert svg.headers.get("x-content-type-options") == "nosniff"
             assert "<svg" in svg.text
             assert "gradient" not in svg.text.lower()
     finally:
