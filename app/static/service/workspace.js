@@ -40,8 +40,11 @@ function setAuthMode(mode) {
 function setActiveTab(tab) {
   activeTab = TABS.includes(tab) ? tab : "materials";
   for (const name of TABS) {
-    $(`tab-${name}`).setAttribute("aria-selected", String(name === activeTab));
-    $(`panel-${name}`).hidden = name !== activeTab;
+    const btn = $(`tab-${name}`);
+    const on = name === activeTab;
+    btn.setAttribute("aria-selected", String(on));
+    btn.tabIndex = on ? 0 : -1;
+    $(`panel-${name}`).hidden = !on;
   }
   setHandbookVisible(activeTab === "handbook" && !!course && !!account);
 }
@@ -70,6 +73,8 @@ function resetAccount() {
   $("course").replaceChildren();
   $("courseware-list").replaceChildren();
   $("exam-list").replaceChildren();
+  $("account-avatar").textContent = "";
+  $("account-avatar").hidden = true;
   $("account-name").textContent = "";
   $("stats").textContent = "";
   $("model-status").textContent = "";
@@ -83,6 +88,7 @@ function resetAccount() {
   $("selection-bar").hidden = true;
   $("model-form").reset();
   $("upload-form").reset();
+  paintUploadFile();
   $("batch-form").reset();
   $("ask-form").reset();
   $("course-form").reset();
@@ -232,12 +238,38 @@ function paintMaterials() {
   paintSelectionSummary();
 }
 
+function allowedExts(kind) {
+  return kind === "exam" ? [".txt", ".md", ".pdf"] : [".pptx", ".pdf"];
+}
+
+function isAllowedFile(file, kind) {
+  const lower = (file?.name || "").toLowerCase();
+  return allowedExts(kind).some(ext => lower.endsWith(ext));
+}
+
+function paintUploadFile() {
+  const form = $("upload-form");
+  const file = form.elements.file.files?.[0];
+  const kind = form.elements.kind.value;
+  if (file) {
+    const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
+    $("upload-file-name").textContent = `已选：${file.name}（${sizeMb} MB）`;
+  } else {
+    $("upload-file-name").textContent = kind === "exam"
+      ? "支持 .txt / .md / .pdf（单个不超过 50 MB）"
+      : "支持 .pptx / .pdf（单个不超过 50 MB）";
+  }
+}
+
 function paintUpload() {
   const form = $("upload-form");
   const kind = form.elements.kind.value;
   choices(form.elements.material, materials.filter(row => row.kind === kind), "添加新资料",
           row => `发布新版：${row.name} v${row.revision}`);
-  form.elements.file.accept = kind === "exam" ? ".txt,.md,.pdf" : ".pptx,.pdf";
+  form.elements.file.accept = allowedExts(kind).join(",");
+  const curFile = form.elements.file.files?.[0];
+  if (curFile && !isAllowedFile(curFile, kind)) form.elements.file.value = "";
+  paintUploadFile();
 }
 
 async function loadMaterials(cid, guard) {
@@ -289,6 +321,8 @@ async function enterWorkspace(username) {
   $("workspace").hidden = false;
   $("open-settings").hidden = false;
   $("logout").hidden = false;
+  $("account-avatar").textContent = (account[0] || "U").toUpperCase();
+  $("account-avatar").hidden = false;
   $("account-name").textContent = account;
   const expected = session;
   const providerList = await json("/model-providers");
@@ -349,6 +383,52 @@ $("toggle-new-course").addEventListener("click", () => {
 for (const name of TABS) {
   $(`tab-${name}`).addEventListener("click", () => setActiveTab(name));
 }
+$("workspace-tabs").addEventListener("keydown", event => {
+  if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+  const from = event.target?.closest?.("[data-tab]")?.dataset.tab || activeTab;
+  const idx = TABS.indexOf(from);
+  const next = TABS[(idx + (event.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length];
+  event.preventDefault();
+  setActiveTab(next);
+  $(`tab-${next}`).focus();
+});
+
+const dropzone = $("upload-dropzone");
+const fileInput = $("upload-form").elements.file;
+let dragDepth = 0;
+fileInput.addEventListener("change", paintUploadFile);
+dropzone.addEventListener("dragenter", event => {
+  event.preventDefault();
+  dragDepth++;
+  dropzone.classList.add("dragover");
+});
+dropzone.addEventListener("dragover", event => event.preventDefault());
+dropzone.addEventListener("dragleave", () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropzone.classList.remove("dragover");
+});
+dropzone.addEventListener("drop", event => {
+  event.preventDefault();
+  dragDepth = 0;
+  dropzone.classList.remove("dragover");
+  const files = event.dataTransfer?.files;
+  if (!files?.length) return;
+  if (files.length > 1) {
+    notice("一次只能上传一个文件，请单独拖入。", true);
+    return;
+  }
+  const file = files[0];
+  const kind = $("upload-form").elements.kind.value;
+  if (!isAllowedFile(file, kind)) {
+    notice(`当前用途仅支持 ${allowedExts(kind).join(" / ")} 文件。`, true);
+    return;
+  }
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  fileInput.files = dt.files;
+  notice("");
+  paintUploadFile();
+});
 
 $("select-all-cw").addEventListener("click", () => {
   for (const row of materials) if (row.kind === "courseware") selected.add(row.id);
@@ -467,6 +547,7 @@ bind("upload-form", "submit", async form => {
     const row = await json(target ? `${root}/${target.id}/revisions` : root, { method: "POST", body: data });
     if (!guard()) return;
     form.elements.file.value = "";
+    paintUploadFile();
     if (row.kind === "courseware") selected.add(row.id);
     await loadMaterials(cid, guard);
     if (guard()) notice(`${row.name} 已发布 v${row.revision}。`);
