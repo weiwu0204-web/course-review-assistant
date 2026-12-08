@@ -8,7 +8,7 @@ import { ask, buildBase, loadBases, resetStudy, selectBase, stopAsk } from "./st
 const AUTH_SYNC_KEY = "ppt_service_auth_sync";
 const TABS = ["materials", "handbook", "study"];
 let account = "", course = "", activeTab = "materials";
-let view = 0, session = 0, authGen = 0, signupMode = "closed";
+let view = 0, session = 0, authGen = 0, fileSelectionGen = 0, signupMode = "closed";
 let materials = [], providers = [];
 const selected = new Set();
 
@@ -263,6 +263,13 @@ function isAllowedFile(file, kind) {
   return allowedExts(kind).some(ext => lower.endsWith(ext));
 }
 
+function validateSelectedFiles(files, kind, isRevision) {
+  if (isRevision && files.length > 1) return "发布新版本时一次只能上传 1 个文件。";
+  const invalid = files.find(f => !isAllowedFile(f, kind));
+  if (invalid) return `${invalid.name} 格式不支持；当前用途仅支持 ${allowedExts(kind).join(" / ")} 文件。`;
+  return "";
+}
+
 function paintUploadFile() {
   const form = $("upload-form");
   const files = [...(form.elements.file.files || [])];
@@ -296,15 +303,16 @@ function paintUpload() {
   syncUploadMode();
 }
 
-function syncUploadMode() {
+function syncUploadMode(clearExisting = false) {
   const form = $("upload-form");
   const kind = form.elements.kind.value;
   const isRevision = !!form.elements.material.value;
   form.elements.file.accept = allowedExts(kind).join(",");
   form.elements.file.multiple = !isRevision;
   const curFiles = [...(form.elements.file.files || [])];
-  if ((isRevision && curFiles.length > 1) || curFiles.some(f => !isAllowedFile(f, kind))) {
+  if (clearExisting || validateSelectedFiles(curFiles, kind, isRevision)) {
     form.elements.file.value = "";
+    fileSelectionGen++;
   }
   paintUploadFile();
 }
@@ -433,7 +441,17 @@ $("workspace-tabs").addEventListener("keydown", event => {
 const dropzone = $("upload-dropzone");
 const fileInput = $("upload-form").elements.file;
 let dragDepth = 0;
-fileInput.addEventListener("change", paintUploadFile);
+fileInput.addEventListener("change", () => {
+  fileSelectionGen++;
+  const form = $("upload-form");
+  const files = [...(fileInput.files || [])];
+  const err = validateSelectedFiles(files, form.elements.kind.value, !!form.elements.material.value);
+  if (err) {
+    fileInput.value = "";
+    notice(err, true);
+  }
+  paintUploadFile();
+});
 dropzone.addEventListener("dragenter", event => {
   event.preventDefault();
   dragDepth++;
@@ -451,20 +469,15 @@ dropzone.addEventListener("drop", event => {
   const files = [...(event.dataTransfer?.files || [])];
   if (!files.length) return;
   const form = $("upload-form");
-  const kind = form.elements.kind.value;
-  const isRevision = !!form.elements.material.value;
-  if (isRevision && files.length > 1) {
-    notice("发布新版本时一次只能上传 1 个文件。", true);
-    return;
-  }
-  const invalid = files.find(f => !isAllowedFile(f, kind));
-  if (invalid) {
-    notice(`${invalid.name} 格式不支持；当前用途仅支持 ${allowedExts(kind).join(" / ")} 文件。`, true);
+  const err = validateSelectedFiles(files, form.elements.kind.value, !!form.elements.material.value);
+  if (err) {
+    notice(err, true);
     return;
   }
   const dt = new DataTransfer();
   for (const f of files) dt.items.add(f);
   fileInput.files = dt.files;
+  fileSelectionGen++;
   notice("");
   paintUploadFile();
 });
@@ -543,8 +556,8 @@ bind("course-form", "submit", async form => {
 });
 
 bind("course", "change", select => openCourse(select.value));
-$("upload-form").elements.kind.addEventListener("change", paintUpload);
-$("upload-form").elements.material.addEventListener("change", syncUploadMode);
+$("upload-form").elements.kind.addEventListener("change", () => { paintUpload(); syncUploadMode(true); });
+$("upload-form").elements.material.addEventListener("change", () => syncUploadMode(true));
 $("model-form").elements.provider_id.addEventListener("change", paintProviderTiers);
 
 bind("model-form", "submit", async form => {
@@ -580,12 +593,15 @@ bind("upload-form", "submit", async form => {
   const target = materials.find(row => row.id === form.elements.material.value);
   const files = [...(form.elements.file.files || [])];
   if (!files.length) return;
-  if (target && files.length > 1) throw new Error("发布新版本时一次只能上传 1 个文件。");
   const kind = form.elements.kind.value;
+  const validationError = validateSelectedFiles(files, kind, !!target);
+  if (validationError) throw new Error(validationError);
+  const batchSelectionGen = fileSelectionGen;
   const root = `/courses/${cid}/materials`;
   let okCount = 0;
   let lastRow = null;
   const failures = [];
+  const failedFiles = [];
   for (let i = 0; i < files.length; i++) {
     if (!guard()) return;
     const file = files[i];
@@ -608,15 +624,24 @@ bind("upload-form", "submit", async form => {
         throw error;
       }
       failures.push(`${file.name}：${error.message || "上传失败"}`);
+      failedFiles.push(file);
     }
   }
   if (!guard()) return;
-  form.elements.file.value = "";
-  paintUploadFile();
+  if (batchSelectionGen === fileSelectionGen) {
+    if (failedFiles.length) {
+      const dt = new DataTransfer();
+      for (const f of failedFiles) dt.items.add(f);
+      form.elements.file.files = dt.files;
+    } else {
+      form.elements.file.value = "";
+    }
+    paintUploadFile();
+  }
   await loadMaterials(cid, guard);
   if (!guard()) return;
   if (failures.length) {
-    notice(`成功上传 ${okCount} 份，失败 ${failures.length} 份（${failures.slice(0, 2).join("；")}）。`, true);
+    notice(`成功上传 ${okCount} 份，失败 ${failures.length} 份（已保留失败文件可直接重试）：${failures.join("；")}`, true);
   } else if (files.length === 1 && lastRow) {
     notice(`${lastRow.name} 已发布 v${lastRow.revision}。`);
   } else {

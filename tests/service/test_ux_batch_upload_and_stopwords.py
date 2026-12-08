@@ -9,14 +9,18 @@ from app.infrastructure.object_store import LocalObjects
 from app.services.citation import CitationVerifier
 from app.services.kb import KnowledgeBase
 from app.services.qa import answer_stream
-from app.services.retriever import BM25Index, Chunk, tokenize
+from app.services.retriever import BM25Index, Chunk, query_tokens, tokenize
 
 
 def test_cn_question_stopwords_do_not_hijack_definition_lookup():
-    toks = tokenize("ceph是什么？")
+    # 共享 tokenize 保持文档索引纯净，不误删「意思表示」等专业词
+    assert "意思" in tokenize("意思表示")
+    # 查询侧过滤疑问词，纯疑问词查询自动回退不为空
+    toks = query_tokens("ceph是什么？")
     assert "ceph" in toks
     assert "什么" not in toks
     assert "是什" not in toks
+    assert query_tokens("什么？") == ["什么"]
 
     chunks = [
         Chunk(
@@ -80,6 +84,8 @@ def test_workspace_supports_batch_upload_exam_hint_and_exercise_style_guard(tmp_
             assert 'id="exam-empty-hint"' in html
             assert "multiple" in html
             assert "syncStyleOptions" in ws_js
+            assert "validateSelectedFiles" in ws_js
+            assert "failedFiles" in ws_js
             assert "表格化" in ws_js
             assert "习题生成" in ws_js
     finally:
