@@ -384,7 +384,11 @@ def answer_from_rewrite(
     try:
         if demo:
             source = hits[0].chunk
-            piece = f"演示：以下是检索到的原文。\n\n{source.text[:300]}【{source.file} 第 {source.page} 页】"
+            piece = (
+                "演示模式（未绑定个人 API Key）：以下为关键词检索排第 1 的原文片段，"
+                "在右上角「模型设置」绑定个人 Key 后可启用 AI 查询改写与多页综合回答。\n\n"
+                f"{source.text[:300]}【{source.file} 第 {source.page} 页】"
+            )
             answer_parts.append(piece)
             t_first_token = time.perf_counter() - t_start
             yield {"type": "delta", "text": piece}
