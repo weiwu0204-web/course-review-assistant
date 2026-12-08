@@ -238,6 +238,14 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
             raise ServiceError(503, "服务存储尚未就绪")
         return {"status": "ready"}
 
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        return FileResponse(
+            SERVICE_STATIC / "favicon.ico",
+            media_type="image/x-icon",
+            headers={"Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff"},
+        )
+
     @app.get("/", include_in_schema=False)
     def workspace():
         return FileResponse(SERVICE_STATIC / "index.html", headers={
@@ -420,6 +428,8 @@ def create_service_app(service: ReviewService, *, study: StudyService | None = N
     # Windows registry often maps .js to text/plain, which browsers reject for ES modules.
     mimetypes.add_type("text/javascript", ".js")
     mimetypes.add_type("text/css", ".css")
+    mimetypes.add_type("image/svg+xml", ".svg")
+    mimetypes.add_type("image/x-icon", ".ico")
 
     @app.get("/assets/vendor/{filename:path}", include_in_schema=False)
     def service_vendor(filename: str):

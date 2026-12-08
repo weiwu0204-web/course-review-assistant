@@ -25,7 +25,9 @@ function canPoll() {
 function paint(batch) {
   const jobs = batch?.jobs ?? [];
   const inProgress = batch && ["queued", "running"].includes(batch.status);
-  $("batch-state").textContent = batch ? `当前状态：${statusLabel[batch.status] ?? batch.status}` : "暂无任务";
+  const stateEl = $("batch-state");
+  stateEl.textContent = batch ? `当前状态：${statusLabel[batch.status] ?? batch.status}` : "暂无任务";
+  stateEl.dataset.status = batch?.status || "";
   $("jobs").replaceChildren(...jobs.map(job => {
     const info = job.diagnostics;
     let coverage = "";
@@ -37,7 +39,16 @@ function paint(batch) {
     const repair = info?.repair;
     const repairLabel = repair ? (repair.rolled_back ? " · 保留补漏前版本" : " · 已完成补漏") : "";
     const detail = document.createElement("li");
-    detail.textContent = `第 ${job.position} 节：${job.name}（v${job.revision}） · ${statusLabel[job.status]}${coverage}${repairLabel}`;
+    const row = document.createElement("div");
+    row.className = "job-row";
+    const badge = document.createElement("span");
+    badge.className = "status-pill";
+    badge.dataset.status = job.status || "";
+    badge.textContent = statusLabel[job.status] ?? job.status;
+    const text = document.createElement("span");
+    text.textContent = `第 ${job.position} 节：${job.name}（v${job.revision}）${coverage}${repairLabel}`;
+    row.append(badge, text);
+    detail.append(row);
     const missing = info?.coverage?.missing_detail ?? [];
     if (missing.length) {
       const list = document.createElement("details");

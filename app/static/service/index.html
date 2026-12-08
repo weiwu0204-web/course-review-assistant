@@ -3,18 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>复习助手</title>
-  <link rel="stylesheet" href="/assets/workspace.css?v=0.7">
+  <title>复习助手 · 课程工作台</title>
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32">
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg?v=1" sizes="any">
+  <link rel="stylesheet" href="/assets/workspace.css?v=0.8">
   <script src="/assets/vendor/marked.min.js" defer></script>
   <script src="/assets/vendor/purify.min.js" defer></script>
-  <script type="module" src="/assets/workspace.js?v=0.7"></script>
+  <script type="module" src="/assets/workspace.js?v=0.8"></script>
 </head>
 <body>
   <header class="site-header">
     <div class="wrap header-inner">
-      <div><p class="eyebrow">课程工作台</p><h1>复习助手</h1></div>
-      <div class="row">
-        <span id="account-name" class="muted"></span>
+      <div class="brand">
+        <img class="brand-mark" src="/assets/favicon.svg?v=1" alt="" width="34" height="34">
+        <div>
+          <p class="eyebrow">课程工作台</p>
+          <h1>复习助手</h1>
+        </div>
+      </div>
+      <div class="row account-bar">
+        <span id="account-avatar" class="avatar" aria-hidden="true" hidden></span>
+        <span id="account-name" class="account-label"></span>
         <button id="open-settings" class="secondary" type="button" hidden>模型设置</button>
         <button id="logout" class="secondary" type="button" hidden>退出</button>
       </div>
@@ -22,27 +31,49 @@
   </header>
   <main class="wrap">
     <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
-    <section id="login-panel" class="panel login">
-      <div class="section-header">
-        <div><h2 id="auth-title">登录</h2><p id="auth-subtitle" class="muted">登录后查看自己的课程、复习手册和问答记录。</p></div>
+
+    <section id="login-panel" class="welcome-shell">
+      <div class="welcome-hero">
+        <span class="tag-pill">课程知识库 · 复习总册</span>
+        <h2>把本校课件变成可溯源的复习手册</h2>
+        <p class="muted">上传 `.pptx` / `.pdf` 课件与往年试题，按版本快照生成整课复习手册，并通过引用核验定位到原课件每一页。</p>
+        <div class="preview-card" aria-label="功能示例预览">
+          <div class="row space-between">
+            <span class="preview-kicker">示例 · 操作系统知识库问答</span>
+            <span class="citation-pill">引用核验：3 / 3 有原文支持</span>
+          </div>
+          <p class="preview-q">Q：进程与线程在资源分配上有什么区别？</p>
+          <p class="preview-a">进程是操作系统进行资源分配的基本单位，拥有独立地址空间；线程是 CPU 调度的基本单位，共享所属进程的内存与文件描述符。</p>
+          <div class="row preview-chips">
+            <span class="chip">第02章-进程管理.pptx · 第 14 页</span>
+            <span class="chip">第02章-进程管理.pptx · 第 15 页</span>
+          </div>
+        </div>
+        <p class="hero-note">演示模式免 API Key 即可体验全流程；登录后也可在「模型设置」中加密绑定个人 API Key。</p>
       </div>
-      <div id="auth-tabs" class="row auth-tabs" hidden>
-        <button id="tab-login" type="button">登录</button>
-        <button id="tab-signup" class="secondary" type="button">注册新账号</button>
+      <div class="panel welcome-auth">
+        <div class="section-header">
+          <div><h2 id="auth-title">登录</h2><p id="auth-subtitle" class="muted">登录后查看自己的课程、复习手册和问答记录。</p></div>
+        </div>
+        <div id="auth-tabs" class="row auth-tabs" hidden>
+          <button id="tab-login" type="button">登录</button>
+          <button id="tab-signup" class="secondary" type="button">注册新账号</button>
+        </div>
+        <form id="login-form" method="post" class="stack">
+          <label>账号<input name="username" autocomplete="username" required maxlength="64"></label>
+          <label>密码<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+          <button type="submit">进入工作台</button>
+        </form>
+        <form id="signup-form" method="post" class="stack" hidden>
+          <label>账号（3-64 位字母、数字、_ . -）<input name="username" autocomplete="username" required minlength="3" maxlength="64" pattern="[A-Za-z0-9_.\-]{3,64}"></label>
+          <label>密码（至少 8 位）<input name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="256"></label>
+          <label>确认密码<input name="confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="256"></label>
+          <label id="signup-invite-wrap" hidden>邀请码<input name="invite_code" type="password" autocomplete="off" maxlength="256" placeholder="请输入管理员提供的邀请码"></label>
+          <button type="submit">创建账号</button>
+        </form>
       </div>
-      <form id="login-form" method="post" class="stack">
-        <label>账号<input name="username" autocomplete="username" required maxlength="64"></label>
-        <label>密码<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
-        <button type="submit">进入工作台</button>
-      </form>
-      <form id="signup-form" method="post" class="stack" hidden>
-        <label>账号（3-64 位字母、数字、_ . -）<input name="username" autocomplete="username" required minlength="3" maxlength="64" pattern="[A-Za-z0-9_.\-]{3,64}"></label>
-        <label>密码（至少 8 位）<input name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="256"></label>
-        <label>确认密码<input name="confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="256"></label>
-        <label id="signup-invite-wrap" hidden>邀请码<input name="invite_code" type="password" autocomplete="off" maxlength="256" placeholder="请输入管理员提供的邀请码"></label>
-        <button type="submit">创建账号</button>
-      </form>
     </section>
+
     <div id="workspace" class="stack" hidden>
       <div id="byok-banner" class="notice row space-between" hidden>
         <span>尚未绑定个人 API Key；生成复习手册或提问前请先配置你自己的 Key。</span>
@@ -52,7 +83,7 @@
         <div class="row space-between">
           <div class="row course-main">
             <label>当前课程<select id="course"></select></label>
-            <p id="stats" class="muted"></p>
+            <p id="stats" class="stats-pill"></p>
           </div>
           <button id="toggle-new-course" class="secondary" type="button">+ 新建课程</button>
         </div>
@@ -73,11 +104,19 @@
           <section class="panel">
             <h2>上传资料</h2>
             <p class="muted">支持新上传或对已有资料发布新版本；旧任务与旧知识库仍锁定历史版本。</p>
-            <form id="upload-form" class="row aligned">
-              <label>用途<select name="kind"><option value="courseware">课件</option><option value="exam">试题</option></select></label>
-              <label>版本目标<select name="material"><option value="">添加新资料</option></select></label>
-              <label>文件<input name="file" type="file" accept=".pptx,.pdf" required></label>
-              <button type="submit">上传</button>
+            <form id="upload-form" class="stack">
+              <div class="row">
+                <label>用途<select name="kind"><option value="courseware">课件</option><option value="exam">试题</option></select></label>
+                <label>版本目标<select name="material"><option value="">添加新资料</option></select></label>
+              </div>
+              <div class="row aligned">
+                <label id="upload-dropzone" class="dropzone">
+                  <input name="file" type="file" accept=".pptx,.pdf" required>
+                  <span class="dropzone-title">拖拽文件到此处，或点击选择</span>
+                  <span id="upload-file-name" class="muted">支持 .pptx / .pdf（单个不超过 50 MB）</span>
+                </label>
+                <button type="submit">上传</button>
+              </div>
             </form>
           </section>
           <div id="selection-bar" class="selection-bar row space-between" hidden>
@@ -94,12 +133,12 @@
                 <div><h2>课件</h2><p class="muted">勾选要参与生成手册或构建知识库的课件。</p></div>
                 <div class="row"><button id="select-all-cw" class="secondary" type="button">全选</button><button id="select-none-cw" class="secondary" type="button">清空</button></div>
               </div>
-              <div id="courseware-list" class="items"></div>
+              <div id="courseware-list" class="items card-list"></div>
             </section>
             <section class="panel">
               <h2>试题</h2>
               <p class="muted">生成复习手册时可按需挂载试题作为题源或模拟题参考。</p>
-              <div id="exam-list" class="items"></div>
+              <div id="exam-list" class="items card-list"></div>
             </section>
           </div>
         </section>
@@ -132,7 +171,10 @@
           </section>
           <section class="panel">
             <div class="section-header">
-              <div><h2>历史手册任务</h2><p id="batch-state" class="muted" aria-live="polite">暂无任务</p></div>
+              <div>
+                <h2>历史手册任务</h2>
+                <p><span id="batch-state" class="status-pill" aria-live="polite">暂无任务</span></p>
+              </div>
               <div class="row">
                 <button id="refresh-batch" class="secondary" type="button" disabled>刷新进度</button>
                 <button id="retry-batch" class="secondary" type="button" disabled>重试失败项</button>
