@@ -73,6 +73,10 @@ from app.services.coverage import NUM_UNIT, mine_cn_terms
 _TOKEN_EN = re.compile(r"[A-Za-z][A-Za-z0-9_.\-]*")
 _TOKEN_CN = re.compile(r"[\u4e00-\u9fff]+")
 _WS = re.compile(r"\s+")
+_CN_STOP_BIGRAMS = frozenset({
+    "什么", "是什", "为什", "怎么", "如何", "哪些",
+    "哪个", "哪几", "怎样", "请问", "一下", "意思",
+})
 _CONT_EXACT_RE = re.compile(
     r"^(?:续\d*|续页|续表|续图|接上页|承上页|续前|续上|continued|cont\.?)$",
     re.IGNORECASE,
@@ -109,7 +113,10 @@ def tokenize(text: str, terms: set[str] | None = None) -> list[str]:
         if len(run) == 1:
             tokens.append(run)
         else:
-            tokens.extend(run[i : i + 2] for i in range(len(run) - 1))
+            tokens.extend(
+                bg for i in range(len(run) - 1)
+                if (bg := run[i : i + 2]) not in _CN_STOP_BIGRAMS
+            )
     if terms:
         flat = _WS.sub("", text).lower()
         tokens.extend(t for t in terms if t in flat)

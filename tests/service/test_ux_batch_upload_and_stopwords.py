@@ -6,6 +6,7 @@ from app.api.service_routes import create_service_app
 from app.courses.service import ReviewService
 from app.infrastructure.database import Database
 from app.infrastructure.object_store import LocalObjects
+from app.services.citation import CitationVerifier
 from app.services.kb import KnowledgeBase
 from app.services.qa import answer_stream
 from app.services.retriever import BM25Index, Chunk, tokenize
@@ -22,12 +23,14 @@ def test_cn_question_stopwords_do_not_hijack_definition_lookup():
             key="ceph.pptx::1",
             file="ceph.pptx",
             page=1,
+            title="Ceph 简介",
             text="Ceph 简介与定位：Ceph 是一个统一、开源的分布式存储系统，提供对象存储、块存储与文件存储。",
         ),
         Chunk(
             key="ceph.pptx::13",
             file="ceph.pptx",
             page=13,
+            title="为什么使用 Podman？",
             text="为什么使用 Podman？Ceph Reef 推荐 Podman 替代 Docker，安装 Podman 容器环境。",
         ),
     ]
@@ -43,18 +46,23 @@ def test_demo_answer_clearly_explains_keyword_preview_mode():
             key="ceph.pptx::1",
             file="ceph.pptx",
             page=1,
+            title="Ceph 简介",
             text="Ceph 是统一分布式存储系统，提供高可用对象、块和文件存储。",
         ),
     ]
+    index = BM25Index(chunks)
     kb = KnowledgeBase(
         kb_id="kb-demo",
         course_name="分布式存储",
         files=["ceph.pptx"],
         chunks=chunks,
         course_terms=set(),
-        index=BM25Index(chunks),
+        index=index,
+        verifier=CitationVerifier(chunks, index),
+        n_pages=1,
+        n_chars=len(chunks[0].text),
     )
-    events = list(answer_stream(kb, "ceph是什么？", demo=True, record_fn=lambda *_: None))
+    events = list(answer_stream("ceph是什么？", kb, demo=True, history_sink=lambda *_: None))
     deltas = "".join(e["text"] for e in events if e.get("type") == "delta")
     assert "未绑定个人 API Key" in deltas
     assert "关键词检索" in deltas
